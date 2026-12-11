@@ -7,7 +7,7 @@ import { Event, Disposable, EventEmitter } from 'vscode';
 import { dirname, sep } from 'path';
 import { Readable } from 'stream';
 import { promises as fs, createReadStream } from 'fs';
-import * as byline from 'byline';
+import byline = require('byline');
 
 export function log(...args: any[]): void {
 	console.log.apply(console, ['git:', ...args]);

@@ -1,5 +1,13 @@
 ## Unreleased
 
+- Upgrade dependencies, including TypeScript 7, webpack-cli 7, mocha 12,
+  file-type 22, jschardet 4 and which 7, and clear all npm audit advisories.
+  Build through `tsc` output instead of ts-loader; remove the unused vscode-nls.
+- Follow the branch merge-base automatically, naming origin/main when it matches;
+  preserve explicit base choices and detect target branch advances.
+- Add Clear All Review State to the repository menu, with a scoped confirmation,
+  sync-safe review reset, enrichment removal and comparison/filter reset.
+
 - Replace the Review Brief with a Review Walkthrough page, version 3 of the
   enrichment format. Steps in reading order cover every changed file exactly once
   and show its real, verified diff with the agent's notes and severity-ranked

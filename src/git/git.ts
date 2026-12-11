@@ -8,15 +8,15 @@ import * as path from 'path';
 import { validateRevision } from '../gitSafety';
 import * as os from 'os';
 import * as cp from 'child_process';
-import * as which from 'which';
+import which = require('which');
 import { EventEmitter } from 'events';
 import * as iconv from '@vscode/iconv-lite-umd';
-import * as filetype from 'file-type';
+import { fileTypeFromBuffer } from 'file-type';
 import { assign, groupBy, IDisposable, toDisposable, dispose, mkdirp, readBytes, detectUnicodeEncoding, Encoding, onceEvent, splitInChunks, Limiter, Versions } from './util';
 import { CancellationToken, Progress, Uri } from 'vscode';
 import { detectEncoding } from './encoding';
 import { Ref, RefType, Branch, Remote, ForcePushMode, GitErrorCodes, LogOptions, Change, Status, CommitOptions, BranchQuery } from './api/git';
-import * as byline from 'byline';
+import byline = require('byline');
 import { StringDecoder } from 'string_decoder';
 
 // https://github.com/microsoft/vscode/issues/65693
@@ -131,8 +131,7 @@ function findSystemGitWin32(base: string, onValidate: (path: string) => boolean)
 }
 
 function findGitWin32InPath(onValidate: (path: string) => boolean): Promise<IGit> {
-	const whichPromise = new Promise<string>((c, e) => which('git.exe', (err, path) => err ? e(err) : c(path!)));
-	return whichPromise.then(path => findSpecificGit(path, onValidate));
+	return which('git.exe').then(path => findSpecificGit(path, onValidate));
 }
 
 function findGitWin32(onValidate: (path: string) => boolean): Promise<IGit> {
@@ -1038,7 +1037,7 @@ export class Repository {
 		}
 
 		if (!isText) {
-			const result = filetype(buffer);
+			const result = await fileTypeFromBuffer(buffer);
 
 			if (!result) {
 				return { mimetype: 'application/octet-stream' };

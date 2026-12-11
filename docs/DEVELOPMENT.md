@@ -130,12 +130,23 @@ install with a fresh cache. A normal `verify` includes `npm audit` and fails on
 moderate or higher advisories. Availability of registries/scanning services is
 required; checks fail rather than silently downgrading protection.
 
-`package.json` overrides patched `glob` (14.0.4), `minimatch` (11.0.1),
-`serialize-javascript` (7.1.4) and `diff` (8.0.4) because the current test and
+`package.json` overrides patched `glob` (15.0.3), `minimatch` (11.0.12),
+`serialize-javascript` (7.1.5) and `diff` (9.0.0) because the current test and
 packaging tools still request vulnerable older major versions. Overrides apply
 only to affected glob/minimatch/diff ranges, preserving legacy callable APIs.
-Exercise packaging and both test layers when changing these overrides; remove
-them once upstream ranges are fixed.
+`skills` is also overridden to `tar` 8.1.5: it accepts only `tar@^7`, every 7.x
+release is affected by current node-tar advisories, and it uses only the
+unchanged `tar.x()` API. Exercise packaging, the skill installer test and both
+test layers when changing these overrides; remove them once upstream ranges are
+fixed.
+
+TypeScript 7 has no classic compiler API, so webpack no longer uses a TypeScript
+loader. `npm run compile` runs `tsc` into `out/`, then webpack bundles
+`out/extension.js` and chains `tsc`'s source maps back to `src/`. Use `npm run
+watch` for `tsc` and `npm run watch:bundle` for the bundle. `@types/vscode` stays
+at the minimum supported `engines.vscode` version, and `@types/node` stays on the
+Node major line bundled with that VS Code, so that typings never promise newer
+APIs than the oldest supported runtime.
 
 To update packages, enter devenv, edit declared versions, run
 `npm install --ignore-scripts`, inspect the lockfile and run `verify`. Update
