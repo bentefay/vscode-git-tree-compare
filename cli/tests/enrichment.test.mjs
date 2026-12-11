@@ -72,7 +72,8 @@ test('worktree-local storage and CLI explicit targeting do not contaminate the s
     assert.equal(JSON.parse(run('enrich', 'validate', '--repo', f.root, '--file', f.output)).valid, true);
     assert.equal(JSON.parse(run('enrich', 'publish', '--repo', f.root, '--file', f.output)).snapshotId, f.snapshot.id);
     assert.equal(JSON.parse(run('enrich', 'schema')).properties.version.const, 3);
-    assert.match(run('skills', 'install', '--global', '--dry-run'), /skills@1.5.26/);
+    const { devDependencies } = JSON.parse(await readFile(path.join(extensionRoot, 'package.json'), 'utf8'));
+    assert.ok(run('skills', 'install', '--global', '--dry-run').includes(`skills@${devDependencies.skills}`));
 });
 test('the pinned skills installer installs functional helpers in an isolated user home', async t => {
     const f = await fixture(t);

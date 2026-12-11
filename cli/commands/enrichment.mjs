@@ -56,7 +56,8 @@ export class SkillsInstallCommand extends Command {
         if (agents.some(a => !['codex', 'claude-code'].includes(a))) throw new Error('Supported agents: codex, claude-code');
         const launcher = path.join(root, 'cli/bin/run');
         if (this.dryRun) {
-            this.context.stdout.write(`Install enrich-pr globally for ${agents.join(', ')} using skills@1.5.26.\nThe installed helper will invoke ${launcher}; keep this checkout available.\n`);
+            const { devDependencies } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+            this.context.stdout.write(`Install enrich-pr globally for ${agents.join(', ')} using skills@${devDependencies.skills}.\nThe installed helper will invoke ${launcher}; keep this checkout available.\n`);
             return;
         }
         const staging = await mkdtemp(path.join(os.tmpdir(), 'gtc-skill-'));

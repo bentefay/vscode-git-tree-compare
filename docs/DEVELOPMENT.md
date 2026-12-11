@@ -175,7 +175,7 @@ experimental; ExTester's VS Code page objects are the narrower fit here.
 ## Agent enrichment
 
 `cli/bin/run skills install --global` installs the bundled `enrich-pr` skill for
-Codex and Claude Code through the same pinned `skills@1.5.26` used in Cosmos.
+Codex and Claude Code through the `skills` package version pinned in `package.json`.
 Use `--agent codex` or `--agent claude-code` to select one, and `--dry-run` to
 preview. The installer copies a helper containing this checkout's absolute CLI
 path. Keep the checkout available; reinstall the skill after moving it. No ad
