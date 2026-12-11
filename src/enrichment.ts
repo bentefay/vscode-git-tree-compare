@@ -4,15 +4,26 @@ import { watch, FSWatcher } from 'fs';
 import { comments, commands, window, workspace, ExtensionContext, Disposable, EventEmitter, TreeDataProvider,
     TreeItem, TreeItemCollapsibleState, ThemeIcon, ThemeColor, CommentController, CommentThread, CommentThreadCollapsibleState,
     CommentMode, MarkdownString, Range, OutputChannel, WebviewPanel, ViewColumn, Uri } from 'vscode';
-import type { Annotation, LineRange, DiffLink, EnrichmentState, FileInfo, Selection, Snapshot } from '../shared/enrichment.cjs';
+import type { Annotation, LineRange, EnrichmentState, FileDiff, FileInfo, Selection, Snapshot } from '../shared/enrichment.cjs';
+import type { Block, Inline } from '../shared/enrichment-markdown.cjs';
+import { blocks, inline, resolve } from '../shared/enrichment-markdown.cjs';
 import { GitTreeCompareProvider } from './treeProvider';
-import { briefHtml } from './enrichmentBrief';
-import { fileLabel, guideTitle, diffLinks, EnrichmentLabel } from './enrichmentPresentation';
+import { walkthroughHtml, WalkthroughPage } from './enrichmentWalkthrough';
+import { fileLabel, guideTitle, severityName, EnrichmentLabel } from './enrichmentPresentation';
 
 const prefix = 'gitTreeCompare.enrichment.';
 type Comparison = ReturnType<GitTreeCompareProvider['getEnrichmentComparisons']>[number];
 interface Entry { comparison: Comparison; signature: string; revision: number; state?: EnrichmentState; files: Map<string, FileInfo>; fresh: Set<string>; watcher?: FSWatcher }
-interface Step { root: string; index: number; link?: number; title: string; description: string; stale: boolean; publication?: string }
+/** A guide step, or one of its files when `file` is set. */
+interface Step { root: string; index: number; file?: string; title: string; description: string; tooltip: string; stale: boolean; publication?: string }
+const MAX_PAGE_DIFFS = 400;
+/** Plain text for native tooltips: Markdown punctuation is dropped, not interpreted. */
+function plain(source: string): string {
+    const walk = (tokens: Inline[]): string => tokens.map(t => 'value' in t ? t.value : t.type === 'break' ? ' ' : walk(t.children)).join('');
+    const text = (list: Block[]): string => list.map(b => b.type === 'code' ? b.text : b.type === 'list' ? b.items.map(i => `• ${walk(inline(i))}`).join('\n')
+        : b.type === 'quote' ? text(b.children) : walk(inline(b.text))).join('\n\n');
+    return text(blocks(source));
+}
 
 class EnrichmentWorker implements Disposable {
     private worker?: Worker;
@@ -64,6 +75,10 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
     private readonly clearingRoots = new Set<string>();
     private panel?: WebviewPanel;
     private panelRoot?: string;
+    private page?: WalkthroughPage & { key: string; publication?: string };
+    private pageRender = 0;
+    private progressTimer?: NodeJS.Timeout;
+    private readonly diffCache = new Map<string, Promise<FileDiff[]>>();
     private activeRoot?: string;
     private readonly noteThreads = new Map<string, CommentThread>();
     private requestedNote?: { root: string; file: string; note: Annotation };
@@ -76,7 +91,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         host.enrichmentLabel = (root, file) => this.label(root, file);
         this.subscriptions.push(this.controller, this.changed, this.worker,
             window.createTreeView('gitTreeCompareGuide', { treeDataProvider: this }),
-            host.onDidChangeTreeData(() => this.queueReconcile()), host.onDidChangeComparison(() => this.queueReconcile()),
+            host.onDidChangeTreeData(() => { this.queueReconcile(); this.queueProgress(); }), host.onDidChangeComparison(() => this.queueReconcile()),
             host.onDidChangeRepository(() => this.queueReconcile()),
             host.onDidChangeEnrichmentFile(event => {
                 const entry = this.entries.get(event.root);
@@ -101,7 +116,20 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         }));
         register('openBrief', () => this.openBrief());
         register('refresh', () => this.refresh());
-        register('openStep', (step: Step) => this.openStep(step.root, step.index, step.link, step.publication));
+        register('openStep', (step: Step) => step.file === undefined
+            ? this.openStep(step.root, step.index, step.publication)
+            : this.openFile(step.root, step.file, this.entries.get(step.root)?.files.get(step.file)?.annotations.length ? 0 : undefined));
+        // Only reachable from links inside this controller's own explanations.
+        register('openTarget', (target: { root: string; publication: string; path?: string; range?: LineRange; step?: number }) => {
+            const state = this.entries.get(target?.root)?.state;
+            if (!state || target.publication !== state.publicationId) { return undefined; }
+            if (Number.isSafeInteger(target.step)) { return this.openStep(target.root, target.step! - 1, target.publication); }
+            if (!target.path || !state.snapshot?.files.some(file => file.path === target.path)) { return undefined; }
+            const r = target.range;
+            const range = r && ['before', 'after'].includes(r.side) && Number.isSafeInteger(r.startLine) && Number.isSafeInteger(r.endLine) && r.startLine >= 1 && r.endLine >= r.startLine
+                ? { side: r.side, startLine: r.startLine, endLine: r.endLine } : undefined;
+            return this.openFile(target.root, target.path, undefined, range);
+        });
         register('exportContext', () => this.exportContext());
         register('import', async () => {
             const root = this.requireRoot();
@@ -236,45 +264,48 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
     getChildren(parent?: Step): Step[] {
         const root = parent?.root ?? this.host.enrichmentRepository;
         const entry = root ? this.entries.get(root) : undefined;
-        if (!root || !entry?.state?.data) { return []; }
+        const state = entry?.state, data = state?.data;
+        if (!root || !entry || !state || !data) { return []; }
+        const publication = state.publicationId;
         if (parent) {
-            if (parent.link !== undefined || parent.publication !== entry.state.publicationId) { return []; }
-            return (entry.state.data.guide[parent.index]?.links ?? []).map((link, index) => ({ root, index: parent.index, link: index,
-                title: link.label, description: link.path, stale: !entry.state!.current || !entry.fresh.has(link.path), publication: entry.state!.publicationId }));
+            if (parent.file !== undefined || parent.publication !== publication) { return []; }
+            return (data.steps[parent.index]?.files ?? []).map(file => {
+                const info = entry.files.get(file), slash = file.lastIndexOf('/');
+                return { root, index: parent.index, file, title: file.slice(slash + 1), description: file.slice(0, Math.max(slash, 0)),
+                    tooltip: `${file}${info ? `\n${info.reason}` : ''}`, stale: !state.current || !entry.fresh.has(file), publication };
+            });
         }
-        return entry.state.data.guide.map((step, index) => ({ root, index, title: guideTitle(step.title),
-            description: step.description, stale: !entry.state!.current, publication: entry.state!.publicationId }));
+        return data.steps.map((step, index) => ({ root, index, title: guideTitle(step.title), description: `${step.files.length} ${step.files.length === 1 ? 'file' : 'files'}`,
+            tooltip: plain(step.body), stale: !state.current, publication }));
     }
     getTreeItem(step: Step): TreeItem {
-        const isLink = step.link !== undefined;
-        const item = new TreeItem(isLink ? step.title : `${step.index + 1}. ${guideTitle(step.title)}`,
-            isLink ? TreeItemCollapsibleState.None : TreeItemCollapsibleState.Collapsed);
-        item.id = `${step.root}:guide:${step.index}${isLink ? `:link:${step.link}` : ''}`;
-        item.description = [isLink ? step.description : '', step.stale ? 'out of date' : ''].filter(Boolean).join(' · ');
-        item.tooltip = step.description;
-        item.iconPath = new ThemeIcon(step.stale ? 'history' : isLink ? 'go-to-file' : 'book',
+        const isFile = step.file !== undefined;
+        const item = new TreeItem(isFile ? step.title : `${step.index + 1}. ${step.title}`,
+            isFile ? TreeItemCollapsibleState.None : TreeItemCollapsibleState.Collapsed);
+        item.id = `${step.root}:guide:${step.index}${isFile ? `:file:${step.file}` : ''}`;
+        item.description = [step.description, step.stale ? 'out of date' : ''].filter(Boolean).join(' · ');
+        item.tooltip = step.tooltip;
+        item.iconPath = new ThemeIcon(step.stale ? 'history' : isFile ? 'go-to-file' : 'book',
             step.stale ? new ThemeColor('descriptionForeground') : undefined);
-        item.command = { command: prefix + 'openStep', title: 'Open review diff', arguments: [step] };
+        item.command = { command: prefix + 'openStep', title: isFile ? 'Open review diff' : 'Open the walkthrough at this step', arguments: [step] };
         return item;
     }
     private noteFresh(entry: Entry, file: string, note: LineRange): boolean {
         return entry.fresh.has(file) && (note.scope === 'file' || Boolean(entry.state?.current));
     }
-    async openStep(root: string, index: number, linkIndex = 0, publication?: string): Promise<void> {
+    /** Opens the walkthrough page scrolled to a step. */
+    async openStep(root: string, index: number, publication?: string): Promise<void> {
         const state = this.entries.get(root)?.state;
         if (publication !== undefined && publication !== state?.publicationId) { return; }
-        const link = state?.data?.guide[index]?.links[linkIndex];
-        if (link) { await this.openLink(root, link); }
-    }
-    async openLink(root: string, link: DiffLink): Promise<void> {
-        await this.openFile(root, link.path, link.annotation, link.range);
+        if (!state?.data?.steps[index]) { return; }
+        await this.openBrief(index + 1, root);
     }
     async openFile(root: string, file: string, annotation?: number, anchor?: LineRange): Promise<void> {
         const entry = this.entries.get(root), info = entry?.files.get(file);
-        if (!entry || !info) { return; }
+        if (!entry || !(info || entry.state?.snapshot?.files.some(f => f.path === file))) { return; }
         const uris = this.host.enrichmentUris(root, file, entry.comparison.selection);
         if (!uris) { throw new Error('The comparison changed. Refresh enrichment before opening this step.'); }
-        const note = annotation === undefined ? undefined : info.annotations[annotation];
+        const note = annotation === undefined ? undefined : info?.annotations[annotation];
         const target = note ?? anchor;
         const dirty = workspace.textDocuments.some(doc => doc.uri.toString() === uris.after.toString() && doc.isDirty);
         const fresh = target && !dirty && this.noteFresh(entry, file, target);
@@ -306,14 +337,15 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
                     const uri = uris[note.side], doc = visible.get(uri.toString());
                     if (!doc || doc.isDirty || note.endLine > doc.lineCount) { continue; }
                     const producer = entry.state?.data?.producer ?? 'Agent';
-                    const key = JSON.stringify([uri.toString(), note, producer]);
+                    const key = JSON.stringify([uri.toString(), note, producer, entry.state?.publicationId]);
                     desired.add(key);
                     let thread = this.noteThreads.get(key);
                     if (!thread) {
                         thread = this.controller.createCommentThread(uri, new Range(note.startLine - 1, 0, note.endLine - 1, 0), [{
-                            body: new MarkdownString().appendText(note.body), mode: CommentMode.Preview, author: { name: producer },
+                            body: this.noteMarkdown(root, entry, note.body), mode: CommentMode.Preview,
+                            author: { name: note.severity ? `${producer} · ${severityName(note.severity)} finding` : producer },
                         }]);
-                        thread.label = note.title;
+                        thread.label = note.severity ? `${severityName(note.severity)}: ${note.title}` : note.title;
                         thread.canReply = false;
                         thread.collapsibleState = CommentThreadCollapsibleState.Collapsed;
                         this.noteThreads.set(key, thread);
@@ -331,41 +363,127 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         }
         this.threads = [...this.noteThreads.values()];
     }
-    openBrief(): void {
-        this.panelRoot = this.requireRoot();
+    /**
+     * Re-serializes agent Markdown through the shared parser, escaping all text. Only
+     * links to this publication's files and steps survive, as narrowly trusted commands.
+     */
+    private noteMarkdown(root: string, entry: Entry, source: string): MarkdownString {
+        const state = entry.state!, paths = new Set(state.snapshot?.files.map(f => f.path)), steps = state.data?.steps.length ?? 0;
+        const text = (value: string) => value.replace(/[\\`*_{}[\]()#+\-.!<>|~]/g, c => `\\${c}`);
+        const ticks = (value: string, min: number) => '`'.repeat(Math.max(min, ...[...value.matchAll(/`+/g)].map(m => m[0].length + 1)));
+        const spans = (tokens: Inline[]): string => tokens.map(t => {
+            switch (t.type) {
+                case 'text': return text(t.value);
+                case 'break': return '  \n';
+                case 'code': { const fence = ticks(t.value, 1); return `${fence} ${t.value} ${fence}`; }
+                case 'strong': return `**${spans(t.children)}**`;
+                case 'em': return `*${spans(t.children)}*`;
+                case 'link': {
+                    const target = resolve(t.target, paths, steps), label = spans(t.children);
+                    if (target.kind === 'invalid') { return label; }
+                    const args = { root, publication: state.publicationId, ...(target.kind === 'step' ? { step: target.step } : { path: target.path, range: target.range }) };
+                    return `[${label}](command:${prefix}openTarget?${encodeURIComponent(JSON.stringify(args))} "${target.kind === 'step' ? `Open step ${target.step}` : 'Open diff'}")`;
+                }
+            }
+        }).join('');
+        const serialize = (list: Block[]): string => list.map(block => {
+            switch (block.type) {
+                case 'paragraph': return spans(inline(block.text));
+                case 'heading': return `**${spans(inline(block.text))}**`;
+                case 'code': { const fence = ticks(block.text, 3); return `${fence}${/^[\w+-]+$/.test(block.lang) ? block.lang : ''}\n${block.text}\n${fence}`; }
+                case 'quote': return serialize(block.children).split('\n').map(line => `> ${line}`).join('\n');
+                case 'list': return block.items.map((item, i) => `${block.ordered ? `${block.start + i}.` : '-'} ${spans(inline(item))}`).join('\n');
+            }
+        }).join('\n\n');
+        const markdown = new MarkdownString(serialize(blocks(source)));
+        markdown.supportHtml = false;
+        markdown.isTrusted = { enabledCommands: [prefix + 'openTarget'] };
+        return markdown;
+    }
+    async openBrief(step?: number, root = this.requireRoot()): Promise<void> {
+        this.panelRoot = root;
         if (!this.panel) {
-            this.panel = window.createWebviewPanel('gitTreeCompareBrief', 'Review Brief', ViewColumn.Active, { enableScripts: true, localResourceRoots: [] });
-            this.panel.onDidDispose(() => { this.panel = undefined; this.panelRoot = undefined; }, null, this.subscriptions);
-            this.panel.webview.onDidReceiveMessage(async message => {
-                const root = this.panelRoot, state = root && this.entries.get(root)?.state;
-                if (!root || !state || !message || message.publication !== state.publicationId || !Number.isSafeInteger(message.index) || message.index < 0) { return; }
-                try {
-                    if (message.action === 'step') { await this.openStep(root, message.index, 0, message.publication); }
-                    if (message.action === 'link' && state.data) {
-                        const link = diffLinks(state.data)[message.index];
-                        if (link) { await this.openLink(root, link); }
-                    }
-                    if (message.action === 'file') {
-                        const file = state.data?.files[message.index];
-                        if (file && (message.annotation === undefined || Number.isSafeInteger(message.annotation) && message.annotation >= 0 && message.annotation < file.annotations.length)) {
-                            await this.openFile(root, file.path, message.annotation);
-                        }
-                    }
-                } catch (error) { this.report(error); }
-            }, null, this.subscriptions);
+            this.panel = window.createWebviewPanel('gitTreeCompareBrief', 'Review Walkthrough', ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+            this.panel.onDidDispose(() => { this.panel = undefined; this.panelRoot = undefined; this.page = undefined; }, null, this.subscriptions);
+            this.panel.webview.onDidReceiveMessage(message => this.handlePageMessage(message), null, this.subscriptions);
         }
-        this.panel.webview.html = briefHtml(this.entries.get(this.panelRoot)?.state);
         this.panel.reveal();
+        await this.renderPanel(step);
+    }
+    private async handlePageMessage(message: any): Promise<void> {
+        const root = this.panelRoot, state = root && this.entries.get(root)?.state, page = this.page;
+        if (!root || !state || !page || !message || message.publication !== state.publicationId || page.publication !== state.publicationId) { return; }
+        const valid = (value: unknown, length: number) => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) < length;
+        try {
+            if (message.action === 'target' && valid(message.index, page.targets.length)) {
+                const target = page.targets[message.index];
+                await this.openFile(root, target.path, undefined, target.range);
+            } else if (message.action === 'file' && valid(message.file, page.files.length)) {
+                await this.openFile(root, page.files[message.file]);
+            } else if (message.action === 'note' && valid(message.file, page.files.length)) {
+                const file = page.files[message.file], info = this.entries.get(root)?.files.get(file);
+                if (info && valid(message.annotation, info.annotations.length)) { await this.openFile(root, file, message.annotation); }
+            } else if (message.action === 'line' && valid(message.file, page.files.length) && ['before', 'after'].includes(message.side) && Number.isSafeInteger(message.line) && message.line >= 1) {
+                await this.openFile(root, page.files[message.file], undefined, { side: message.side, startLine: message.line, endLine: message.line });
+            }
+        } catch (error) { this.report(error); }
+    }
+    /** Verified diff rows for fresh files, cached per publication and freshness. */
+    private pageDiffs(root: string, state: EnrichmentState): Promise<FileDiff[]> {
+        const data = state.data!, snapshot = state.snapshot!, fresh = new Set(state.fresh);
+        const notes = new Map(data.files.map(file => [file.path, file.annotations.map(({ side, startLine, endLine }) => ({ side, startLine, endLine }))]));
+        const placed = new Set(data.steps.flatMap(step => step.files));
+        const order = [...data.steps.flatMap(step => step.files), ...snapshot.files.map(f => f.path).filter(p => !placed.has(p))];
+        const requests = order.filter(path => fresh.has(path)).slice(0, MAX_PAGE_DIFFS).map(path => ({ path, ranges: notes.get(path) ?? [] }));
+        const key = JSON.stringify([root, state.publicationId, requests.map(r => r.path)]);
+        let pending = this.diffCache.get(key);
+        if (!pending) {
+            this.diffCache.clear();
+            pending = this.worker.call<FileDiff[]>('diffs', root, snapshot.id, requests);
+            pending.catch(() => this.diffCache.delete(key));
+            this.diffCache.set(key, pending);
+        }
+        return pending;
+    }
+    private async renderPanel(step?: number): Promise<void> {
+        const panel = this.panel, root = this.panelRoot;
+        if (!panel || !root) { return; }
+        const render = ++this.pageRender;
+        const state = this.entries.get(root)?.state;
+        const key = JSON.stringify([root, state?.publicationId, state?.current, state?.fresh]);
+        if (this.page?.key === key) {
+            if (step !== undefined) { void panel.webview.postMessage({ type: 'reveal', step }); }
+            return;
+        }
+        let diffs: FileDiff[] = [];
+        if (state?.data && state.snapshot) {
+            try { diffs = await this.pageDiffs(root, state); } catch (error) { this.report(error); }
+        }
+        if (render !== this.pageRender || this.panel !== panel) { return; }
+        const page = walkthroughHtml({ state, diffs: new Map(diffs.map(d => [d.path, d])), reviewed: this.host.enrichmentReviewedFiles(root), step });
+        this.page = { ...page, key, publication: state?.publicationId };
+        panel.webview.html = page.html;
+    }
+    private queueProgress(): void {
+        if (!this.panel || this.progressTimer) { return; }
+        this.progressTimer = setTimeout(() => {
+            this.progressTimer = undefined;
+            const root = this.panelRoot, page = this.page;
+            if (!this.panel || !root || !page) { return; }
+            const reviewed = this.host.enrichmentReviewedFiles(root);
+            const index = new Map(page.files.map((file, i) => [file, i]));
+            void this.panel.webview.postMessage({ type: 'reviewed', files: reviewed?.flatMap(file => index.has(file) ? [index.get(file)!] : []) ?? null });
+        }, 200);
     }
     private updateUI(): void {
         this.changed.fire();
         this.host.refreshEnrichmentRows();
         this.renderNotes();
-        if (this.panel && this.panelRoot) { this.panel.webview.html = briefHtml(this.entries.get(this.panelRoot)?.state); }
+        if (this.panel && this.panelRoot) { void this.renderPanel(); }
     }
     dispose(): void {
         this.disposed = true;
-        clearTimeout(this.timer); clearTimeout(this.reconcileTimer);
+        clearTimeout(this.timer); clearTimeout(this.reconcileTimer); clearTimeout(this.progressTimer);
         for (const entry of this.entries.values()) { entry.watcher?.close(); }
         for (const thread of this.threads) { thread.dispose(); }
         this.panel?.dispose();

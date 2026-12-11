@@ -74,7 +74,7 @@ describe('Git Tree Compare in the extension host', () => {
             const [step] = enrichment.getChildren(); assert.equal(step.title, 'Start with the example');
             assert.equal(enrichment.getTreeItem(step).label, '1. Start with the example');
             assert.equal(enrichment.controller.commentingRangeProvider, undefined);
-            await enrichment.openStep(root, 0);
+            await enrichment.openFile(root, 'example.txt', 0);
             await eventually(() => enrichment.threads.length > 0);
             assert.equal(enrichment.threads[0].canReply, false);
             assert.notEqual(enrichment.threads[0].comments[0].body.isTrusted, true);
@@ -109,22 +109,26 @@ describe('Git Tree Compare in the extension host', () => {
         }
     });
 
-    it('opens every linked guide target and its exact side/range without changing review colours', async () => {
+    it('opens every walkthrough target, file and finding at its exact side/range without changing review colours', async () => {
         const core = require('../../shared/enrichment.cjs');
         await vscode.commands.executeCommand('gitTreeCompare.refreshAll');
         await enrichment.refresh();
         const comparison = provider.getEnrichmentComparisons().find(c => c.root === root);
         const snapshot = await core.context(root, comparison.selection);
-        const data = { version: 2, snapshotId: snapshot.id, producer: 'Linked guide fixture', summary: 'Compare the changed word and the new file.',
+        const others = snapshot.files.map(f => f.path).filter(p => !['example.txt', 'committed.txt'].includes(p));
+        const data = { version: 3, snapshotId: snapshot.id, producer: 'Walkthrough fixture', title: 'Change the contract',
+            summary: 'Compare the [original contract](example.txt#L1) with the [supporting change](committed.txt#R1).',
+            context: [{ title: 'Contracts', body: 'Callers depend on `example.txt`.' }],
+            maps: [{ kind: 'flow', title: 'Flow', nodes: [{ id: 'a', label: 'Contract', step: 1, path: 'example.txt' }, { id: 'b', label: 'Support', step: 1 }], edges: [{ from: 'a', to: 'b', label: 'feeds' }] }],
+            steps: [{ title: '1. Follow the change', body: 'Read [the contract](example.txt#L1-L1), then [the support](committed.txt#R1).', files: ['example.txt', 'committed.txt'] },
+                ...(others.length ? [{ title: 'Everything else', body: 'Unrelated fixture changes.', files: others }] : [])],
             files: [
                 { path: 'example.txt', priority: 'important', labels: ['behaviour', 'schema'], reason: 'Review the changed contract.', annotations: [] },
-                { path: 'committed.txt', priority: 'low', labels: ['plumbing'], reason: 'Routine supporting change.', annotations: [] },
-            ],
-            guide: [{ title: '1. Follow the change', description: 'Understand the core decision and the supporting propagation.', links: [
-                { path: 'example.txt', label: 'Read the original contract', range: { side: 'before', startLine: 1, endLine: 1 } },
-                { path: 'committed.txt', label: 'Follow the supporting change', range: { side: 'after', startLine: 1, endLine: 1 } },
-            ] }], brief: { visuals: [], focus: [], evidence: [], unknowns: [] } };
-        const output = path.join(process.env.GTC_TEST_RESULTS, 'linked-guide.json');
+                { path: 'committed.txt', priority: 'low', labels: ['plumbing'], reason: 'Routine supporting change.', annotations: [
+                    { side: 'after', startLine: 1, endLine: 1, severity: 'medium', title: 'Unchecked input', body: 'See **[the contract](example.txt#L1)** and [step 1](#step-1). <img src=x onerror=alert(1)>', scope: 'file' },
+                ] },
+            ], focus: ['Decide whether the contract may change.'], evidence: [], questions: ['Not run.'] };
+        const output = path.join(process.env.GTC_TEST_RESULTS, 'walkthrough.json');
         await fs.writeFile(output, JSON.stringify(data));
         const [base] = await provider.getChildren();
         const nodes = await provider.getChildren(base);
@@ -132,30 +136,64 @@ describe('Git Tree Compare in the extension host', () => {
         const plumbing = nodes.find(n => n.dstAbsPath === path.join(root, 'committed.txt'));
         const originalUri = provider.getTreeItem(important).resourceUri?.toString();
         const originalIcons = [important, plumbing].map(node => provider.getTreeItem(node).iconPath);
+        const expectLine = async (file, side) => {
+            const uri = provider.enrichmentUris(root, file)[side];
+            const editor = await eventually(() => vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === uri.toString()));
+            assert.equal(editor.selection.start.line, 0);
+            return editor;
+        };
         try {
             await enrichment.importFile(root, output);
             await eventually(() => enrichment.getState(root)?.data?.snapshotId === snapshot.id && enrichment.getState(root)?.current === true);
             assert.deepEqual([important, plumbing].map(node => provider.getTreeItem(node).iconPath), originalIcons,
                 'Enrichment must preserve the normal file/status icons');
             assert.equal(provider.getTreeItem(important).resourceUri?.toString(), originalUri, 'Attention must not overwrite filename decorations');
-            assert.match(provider.getTreeItem(plumbing).description, /low attention.*plumbing/);
-            const [step] = enrichment.getChildren(), targets = enrichment.getChildren(step);
-            assert.equal(targets.length, 2); assert.equal(enrichment.getTreeItem(step).label, '1. Follow the change');
-            for (const [index, target] of targets.entries()) {
+            assert.match(provider.getTreeItem(plumbing).description, /low attention.*1 finding/);
+            const [step] = enrichment.getChildren(), files = enrichment.getChildren(step);
+            assert.deepEqual(files.map(f => f.file), ['example.txt', 'committed.txt']);
+            assert.equal(enrichment.getTreeItem(step).label, '1. Follow the change');
+            assert.match(enrichment.getTreeItem(step).tooltip, /Read the contract, then the support/);
+
+            // The walkthrough page: every inline link resolves to an exact range.
+            await enrichment.openStep(root, 0);
+            await eventually(() => enrichment.page?.publication === enrichment.getState(root).publicationId);
+            const page = enrichment.page, publication = enrichment.getState(root).publicationId;
+            assert.match(page.html, /class="step" id="step-1"/);
+            assert.match(page.html, /class="map-svg"/);
+            assert.ok(!page.html.includes('<img src=x'), 'Agent HTML must be inert');
+            const expected = [['example.txt', 'before'], ['committed.txt', 'after'], ['example.txt', 'before'], ['committed.txt', 'after']];
+            assert.deepEqual(page.targets.slice(0, 4).map(t => [t.path, t.range.side]), expected);
+            for (const [index, [file, side]] of expected.entries()) {
+                await enrichment.handlePageMessage({ action: 'target', index, publication });
+                await expectLine(file, side);
+            }
+            await enrichment.handlePageMessage({ action: 'line', file: page.files.indexOf('committed.txt'), side: 'after', line: 1, publication });
+            await expectLine('committed.txt', 'after');
+
+            // Findings render as Markdown with only the controller's navigation command trusted.
+            await enrichment.handlePageMessage({ action: 'note', file: page.files.indexOf('committed.txt'), annotation: 0, publication });
+            const thread = await eventually(() => enrichment.threads.find(t => t.label === 'Medium: Unchecked input'));
+            const body = thread.comments[0].body;
+            assert.deepEqual(body.isTrusted, { enabledCommands: ['gitTreeCompare.enrichment.openTarget'] });
+            assert.equal(body.supportHtml, false);
+            assert.match(body.value, /\*\*\[the contract\]\(command:gitTreeCompare\.enrichment\.openTarget\?/);
+            assert.match(body.value, /\\<img src=x/);
+            assert.match(thread.comments[0].author.name, /Medium finding/);
+
+            for (const [index, target] of files.entries()) {
                 const command = enrichment.getTreeItem(target).command;
                 await vscode.commands.executeCommand(command.command, ...command.arguments);
-                const link = data.guide[0].links[index];
-                const uri = provider.enrichmentUris(root, link.path)[link.range.side];
-                const editor = await eventually(() => vscode.window.visibleTextEditors.find(e => e.document.uri.toString() === uri.toString()));
-                assert.equal(editor.selection.start.line, 0);
-                assert.equal(editor.selection.end.character, editor.document.lineAt(0).text.length);
+                await eventually(() => vscode.window.visibleTextEditors.some(e => e.document.uri.toString() === provider.enrichmentUris(root, files[index].file).after.toString()));
             }
-            // A stale tree command must not resolve the same index in a newer publication.
+            // Stale tree, page and comment commands must not resolve in a newer publication.
             let opened = 0;
             const originalOpen = provider.openEnrichmentFile;
             provider.openEnrichmentFile = async () => { opened++; };
             try {
-                await enrichment.openStep(root, 0, 0, 'superseded-publication');
+                await enrichment.handlePageMessage({ action: 'target', index: 0, publication: 'superseded-publication' });
+                await vscode.commands.executeCommand('gitTreeCompare.enrichment.openTarget', { root, publication: 'superseded-publication', path: 'example.txt' });
+                await vscode.commands.executeCommand('gitTreeCompare.enrichment.openTarget', { root, publication, path: '../outside' });
+                await enrichment.openStep(root, 0, 'superseded-publication');
                 assert.equal(opened, 0);
             } finally { provider.openEnrichmentFile = originalOpen; }
         } finally {

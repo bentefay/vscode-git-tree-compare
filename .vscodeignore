@@ -9,3 +9,4 @@
 !shared/enrichment.cjs
 !shared/enrichment-worker.cjs
 !shared/enrichment-format.cjs
+!shared/enrichment-markdown.cjs

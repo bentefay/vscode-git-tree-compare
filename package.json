@@ -112,7 +112,7 @@
             },
             {
                 "view": "gitTreeCompareGuide",
-                "contents": "Enrich this comparison with the enrich-pr skill to get a suggested reading order.\n[Import Enrichment JSON](command:gitTreeCompare.enrichment.import)\n[Open Review Brief](command:gitTreeCompare.enrichment.openBrief)"
+                "contents": "Enrich this comparison with the enrich-pr skill to get a linked walkthrough in reading order.\n[Import Enrichment JSON](command:gitTreeCompare.enrichment.import)\n[Open Review Walkthrough](command:gitTreeCompare.enrichment.openBrief)"
             }
         ],
         "commands": [
@@ -410,7 +410,7 @@
             },
             {
                 "command": "gitTreeCompare.enrichment.openBrief",
-                "title": "Open Review Brief",
+                "title": "Open Review Walkthrough",
                 "category": "Git Tree Compare",
                 "icon": "$(book)"
             },
@@ -1196,7 +1196,7 @@
             },
             {
                 "id": "gitTreeCompare.importantForeground",
-                "description": "Agent-marked important changes: Review Brief tags.",
+                "description": "Agent-marked important changes: Review Walkthrough tags.",
                 "defaults": {
                     "dark": "#E2B64A",
                     "light": "#835A00",

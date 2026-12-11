@@ -462,30 +462,33 @@ describe('Packaged VSIX', function () {
         await new Workbench().executeCommand('Git Tree Compare: Reset Comparison Base');
     });
 
-    it('shows agent labels, a collapsed guide, native explanations and an interactive review brief', async () => {
+    it('shows agent labels, a collapsed guide, native explanations and an interactive review walkthrough', async () => {
         const core = require('../../shared/enrichment.cjs');
         const root = process.env.GTC_TEST_REPOSITORY;
         await fs.writeFile(path.join(root, 'example.txt'), 'new change after the last human review\n');
         await new Workbench().executeCommand('Git Tree Compare: Refresh');
         await new Workbench().executeCommand('Git Tree Compare: Refresh Enrichment');
         const snapshot = await core.context(root);
-        const data = { version: 2, snapshotId: snapshot.id, producer: 'UI fixture agent', summary: 'A small example change with a linked reading order.',
+        const others = snapshot.files.map(f => f.path).filter(p => !['example.txt', 'committed.txt'].includes(p));
+        const data = { version: 3, snapshotId: snapshot.id, producer: 'UI fixture agent', title: 'Change the example output',
+            summary: 'A small example change with a **linked** reading order: the [new output](example.txt#R1) and its [supporting file](committed.txt#R1).',
+            context: [{ title: 'Example output', body: '`example.txt` holds the output that callers read. `committed.txt` carries supporting data.' }],
+            maps: [{ kind: 'flow', title: 'Change flow', nodes: [
+                { id: 'support', label: 'Supporting file', detail: 'Routine propagation.', step: 2, path: 'committed.txt' },
+                { id: 'output', label: 'Substantive output change', detail: 'The decision to review.', step: 1, path: 'example.txt' },
+            ], edges: [{ from: 'support', to: 'output', label: 'feeds' }] }],
+            steps: [
+                { title: '1. Review the example', body: 'The output changes [here](example.txt#R1). Check it against the expected behaviour, then continue to [step 2](#step-2).', files: ['example.txt'] },
+                { title: 'Follow the supporting plumbing', body: 'The supporting file [forwards the change](committed.txt#R1).', files: ['committed.txt', ...others] },
+            ],
             files: [{ path: 'example.txt', priority: 'important', labels: ['behaviour', 'schema'], reason: 'Review the changed output.', annotations: [
-                { side: 'after', startLine: 1, endLine: 1, title: 'Why this line matters', body: 'This line changes the example output. Check it against the expected behaviour.', scope: 'file' },
-            ] }, { path: 'committed.txt', priority: 'low', labels: ['plumbing'], reason: 'Routine support for the substantive example change.', annotations: [] }],
-            guide: [{ title: '1. Review the example', description: 'The output changes here. Follow the supporting file to see how it connects.', links: [
-                { path: 'example.txt', label: 'Inspect the changed output', annotation: 0 },
-                { path: 'committed.txt', label: 'Follow the supporting plumbing', range: { side: 'after', startLine: 1, endLine: 1 } },
+                { side: 'after', startLine: 1, endLine: 1, title: 'Why this line matters', body: 'This line changes the example output. Check it against the **expected** behaviour.', scope: 'file' },
+            ] }, { path: 'committed.txt', priority: 'low', labels: ['plumbing'], reason: 'Routine support for the substantive example change.', annotations: [
+                { side: 'after', startLine: 1, endLine: 1, severity: 'medium', title: 'Unvalidated value', body: 'The value is forwarded without validation; see [the output](example.txt#R1).', scope: 'file' },
             ] }],
-            brief: {
-                visuals: [{ kind: 'flow', title: 'Change flow', steps: [
-                    { label: 'Supporting file', links: [{ path: 'committed.txt', label: 'Read the plumbing' }] },
-                    { label: 'Substantive output change', links: [{ path: 'example.txt', label: 'Review the decision', annotation: 0 }] },
-                ] }],
-                focus: [{ text: 'Check the output contract before reviewing the mechanical propagation.', links: [{ path: 'example.txt', label: 'Open the contract diff' }] }],
-                evidence: [{ text: 'Fixture data demonstrates navigation; this is not a claim of application correctness.', links: [] }],
-                unknowns: [{ text: 'The application behaviour needs human review.', links: [] }],
-            } };
+            focus: ['Check the output contract before reviewing the mechanical propagation.'],
+            evidence: ['Fixture data demonstrates navigation; this is not a claim of application correctness.'],
+            questions: ['The application behaviour needs human review.'] };
         const output = path.join(process.env.GTC_TEST_RESULTS, 'enrichment.json');
         await fs.writeFile(output, JSON.stringify(data));
         await core.publish(root, output);
@@ -498,13 +501,18 @@ describe('Packaged VSIX', function () {
         }, 15000);
         assert.equal(await header.getAttribute('aria-expanded'), 'false', 'The new guide starts collapsed');
         await header.click();
-        const step = await row('1. Review the example');
+        const guide = await header.findElement(By.xpath('..'));
+        const guideRow = label => browser.driver.wait(async () => {
+            for (const candidate of await guide.findElements(By.css('.monaco-list-row'))) {
+                for (const item of await candidate.findElements(By.css('.label-name'))) if (await item.getText() === label && await candidate.isDisplayed()) return candidate;
+            }
+            return false;
+        }, 15000, `Guide row ${label} must be visible`);
+        const step = await guideRow('1. Review the example');
         assert.ok(!(await step.getText()).includes('1. 1.'), 'Existing numbered agent titles must have exactly one UI number');
-        const twister = await step.findElement(By.css('.monaco-tl-twistie'));
-        await twister.click();
-        await (await row('Follow the supporting plumbing')).click();
+        await (await step.findElement(By.css('.monaco-tl-twistie'))).click();
+        await (await guideRow('example.txt')).click();
         await browser.driver.wait(async () => (await browser.driver.findElements(By.css('.tab.active'))).length > 0, 10000);
-        await (await row('Inspect the changed output')).click();
         await browser.driver.wait(async () => {
             const file = await row('example.txt');
             const icon = await file.findElement(By.css('.custom-view-tree-node-item-icon'));
@@ -514,8 +522,8 @@ describe('Packaged VSIX', function () {
         }, 15000, 'Enrichment must retain the normal status icon and purple changed-since-review filename');
         await browser.driver.wait(async () => { for (const element of await browser.driver.findElements(By.css('.review-widget'))) { if (await element.isDisplayed() && (await element.getText()).includes('This line changes')) return true; } return false; }, 10000);
         await browser.takeScreenshot('enrichment-guide-and-explanation');
-        await new Workbench().executeCommand('Git Tree Compare: Open Review Brief');
-        const enterBrief = async () => {
+        await new Workbench().executeCommand('Git Tree Compare: Open Review Walkthrough');
+        const enterPage = async () => {
             await browser.driver.switchTo().defaultContent();
             for (const frame of await browser.driver.findElements(By.css('iframe.webview'))) {
                 await browser.driver.switchTo().frame(frame);
@@ -528,27 +536,40 @@ describe('Packaged VSIX', function () {
             }
             return false;
         };
+        const count = async selector => (await browser.driver.findElements(By.css(selector))).length;
         try {
-            await browser.driver.wait(enterBrief, 15000, 'Review Brief must render its filter and file cards');
-            assert.match(await browser.driver.findElement(By.css('.summary')).getText(), /small example change/);
-            assert.match(await browser.driver.findElement(By.css('.guide p')).getText(), /Follow the supporting file/);
-            assert.equal((await browser.driver.findElements(By.css('.guide .diff-link'))).length, 2);
-            assert.equal((await browser.driver.findElements(By.css('.flow>li'))).length, 2);
-            assert.equal(await browser.driver.findElement(By.css('.guide-title')).getText(), 'Review the example');
+            await browser.driver.wait(enterPage, 15000, 'The walkthrough must render its steps and file index');
+            assert.match(await browser.driver.findElement(By.css('h1')).getText(), /Change the example output/);
+            assert.match(await browser.driver.findElement(By.css('.lead')).getText(), /small example change/);
+            assert.equal(await browser.driver.findElement(By.css('.lead strong')).getText(), 'linked');
+            assert.equal(await count('.step'), 2);
+            assert.equal(await browser.driver.findElement(By.css('#step-1 h3')).getText(), 'Review the example');
+            assert.ok(await count('#step-1 .diff tr.add') >= 1, 'Steps show the real diff');
+            assert.match(await browser.driver.findElement(By.css('#step-1 .note')).getText(), /Why this line matters/);
+            assert.match(await browser.driver.findElement(By.css('.note.sev-medium')).getText(), /Unvalidated value/);
+            assert.equal(await count('.finding-list a'), 1);
+            assert.equal(await count('.map-svg .map-node'), 2);
+            assert.equal(await count('.map-svg .edge path[marker-end]'), 1);
+            assert.ok(await count('.code-link') >= 4);
             await browser.driver.executeScript("const f=document.querySelector('#filter');f.value='plumbing';f.dispatchEvent(new Event('change'));");
             assert.equal(await browser.driver.findElement(By.id('count')).getText(), '1 file');
-            const muted = await browser.driver.findElement(By.css('article[data-priority="low"] .tag.low'));
-            assert.equal(await browser.driver.executeScript('return getComputedStyle(arguments[0]).color', muted), await browser.driver.executeScript("return getComputedStyle(document.querySelector('.muted')).color"));
-            await browser.driver.executeScript("const f=document.querySelector('#filter');f.value='important';f.dispatchEvent(new Event('change'));");
+            await browser.driver.executeScript("const f=document.querySelector('#filter');f.value='findings';f.dispatchEvent(new Event('change'));");
             assert.equal(await browser.driver.findElement(By.id('count')).getText(), '1 file');
-            await browser.driver.switchTo().defaultContent();
-            await browser.takeScreenshot('enrichment-review-brief');
-            await enterBrief();
-            await browser.driver.executeScript("document.querySelector('.guide').scrollIntoView({block:'start'});");
+            await browser.driver.executeScript("const f=document.querySelector('#filter');f.value='all';f.dispatchEvent(new Event('change'));window.scrollTo(0,0);");
             await browser.driver.switchTo().defaultContent();
             await browser.takeScreenshot('enrichment-review-walkthrough');
-            await enterBrief();
-            await browser.driver.findElement(By.css('.guide .diff-link')).click();
+            await enterPage();
+            // Map nodes act as the tour: selecting one moves to its step and highlights it.
+            const node = await browser.driver.findElement(By.css('.map-node[data-node="output"]'));
+            await browser.driver.executeScript("arguments[0].scrollIntoView({block:'center',behavior:'instant'})", node);
+            await node.click();
+            await browser.driver.wait(async () => (await browser.driver.findElement(By.css('#step-1')).getAttribute('class')).includes('active'), 5000);
+            await browser.driver.switchTo().defaultContent();
+            await browser.takeScreenshot('enrichment-walkthrough-step');
+            await enterPage();
+            const link = await browser.driver.findElement(By.css('#step-1 .code-link'));
+            await browser.driver.executeScript("arguments[0].scrollIntoView({block:'center',behavior:'instant'})", link);
+            await link.click();
         } finally { await browser.driver.switchTo().defaultContent(); }
         await browser.driver.wait(async () => (await browser.driver.findElements(By.css('.monaco-diff-editor'))).length > 0, 10000);
     });

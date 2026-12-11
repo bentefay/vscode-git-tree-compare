@@ -100,9 +100,15 @@ annotations require regular files whose parents resolve inside the checkout.
 This is not a filesystem sandbox against another process racing path replacements.
 
 Only the CLI/worker can publish, after rechecking content and snapshot identity.
-Published data is never interpreted as commands, shell text, trusted Markdown or
-arbitrary navigation URIs. Native comments use escaped plain text and have no reply
-box or create-comment provider. Webview text is HTML-escaped, scripts/styles use a
+Published data is never interpreted as commands, shell text, HTML or arbitrary
+navigation URIs. Agent prose is parsed into data by a small shared Markdown parser
+and re-emitted by extension code: text is escaped, and raw HTML, images, autolinks
+and external URLs never become markup. In the webview, links become indices into
+a navigation table built at render time. In native comments, the parsed document
+is re-serialized with all text escaped, `supportHtml` is off, and the only trusted
+command is `gitTreeCompare.enrichment.openTarget`. That command checks the
+publication ID and comparison membership and validates any line range. Comments
+have no reply box or create-comment provider. Webview scripts and styles use a
 nonce CSP, external resources are disabled, and messages can only select indices
 from the loaded result. The host checks comparison membership again when opening
 a file. Stale or dirty code cannot receive old line anchors. These are agent
@@ -114,6 +120,15 @@ Its installer uses the locked `skills` package with telemetry disabled. Automate
 installation tests use disposable HOME, Codex and Claude directories. The VSIX
 ships only the core and worker, not the skills installer or its dependencies.
 
+
+Version 3 walkthroughs add diff rows to the page through the existing serial
+worker. The `diffs` operation resolves files from the stored, hash-verified
+snapshot rather than from page input. It reads both sides through the bounded,
+hash-checked reader used for validation; files that changed report `stale` and
+render no rows. It runs `git diff` with literal pathspecs, resolved commit IDs,
+and external diff, textconv and colour disabled. Rows and requests are bounded.
+The validator rejects any link that is not a compared path, a range on an existing
+side, or an existing step.
 
 Version 2 enrichment validates multiple diff targets, every explicit line range,
 important-file guide coverage and bounded visual data in the existing worker.

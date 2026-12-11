@@ -71,7 +71,7 @@ test('worktree-local storage and CLI explicit targeting do not contaminate the s
     assert.equal(context.repo, linked); assert.equal(context.files.length, 0);
     assert.equal(JSON.parse(run('enrich', 'validate', '--repo', f.root, '--file', f.output)).valid, true);
     assert.equal(JSON.parse(run('enrich', 'publish', '--repo', f.root, '--file', f.output)).snapshotId, f.snapshot.id);
-    assert.equal(JSON.parse(run('enrich', 'schema')).properties.version.const, 2);
+    assert.equal(JSON.parse(run('enrich', 'schema')).properties.version.const, 3);
     assert.match(run('skills', 'install', '--global', '--dry-run'), /skills@1.5.26/);
 });
 test('the pinned skills installer installs functional helpers in an isolated user home', async t => {
@@ -101,10 +101,10 @@ test('publication rejects modified history and redirected storage; HTML renders 
     await symlink(outside, loc.directory);
     await assert.rejects(core.context(f.root, f.selection), /symbolic link/);
     const { createRequire } = await import('node:module');
-    const { briefHtml } = createRequire(import.meta.url)('../../out/enrichmentBrief.js');
+    const { walkthroughHtml } = createRequire(import.meta.url)('../../out/enrichmentWalkthrough.js');
     const malicious = '<img src=x onerror="alert(1)">';
-    const html = briefHtml({ current: true, fresh: ['file [x].txt'], snapshot: f.snapshot,
-        data: format.normalize({ ...f.data, summary: malicious, producer: malicious }) });
+    const { html } = walkthroughHtml({ state: { current: true, fresh: ['file [x].txt'], snapshot: f.snapshot,
+        data: format.normalize({ ...f.data, summary: malicious, producer: malicious }) } });
     assert.ok(!html.includes(malicious));
     assert.match(html, /&lt;img/);
     assert.match(html, /default-src 'none'/);
@@ -114,7 +114,10 @@ test('linked guides enforce important-file coverage and validate all range links
     const f = await fixture(t);
     await writeFile(path.join(f.root, 'caller.txt'), 'forward\nargument\n');
     const snapshot = await core.context(f.root, f.selection);
-    const data = format.normalize({ ...f.data, snapshotId: snapshot.id });
+    const data = { version: 2, snapshotId: snapshot.id, producer: f.data.producer, summary: f.data.summary,
+        files: [{ path: 'file [x].txt', priority: 'important', labels: ['behaviour'], reason: 'Changes the returned word.', annotations: f.data.files[0].annotations }],
+        guide: [{ title: 'Review the word', description: 'Read the changed line.', links: [{ path: 'file [x].txt', label: 'file [x].txt', annotation: 0 }] }],
+        brief: { visuals: [], focus: [], evidence: [], unknowns: [] } };
     data.files.push({ path: 'caller.txt', priority: 'low', labels: ['plumbing', 'refactor'], reason: 'Forwards the argument to the substantive change.', annotations: [] });
     data.guide[0].links.push({ path: 'caller.txt', label: 'Follow the parameter', range: { side: 'after', startLine: 2, endLine: 2 } });
     data.brief.visuals = [{ kind: 'flow', title: 'Call path', steps: [
@@ -125,7 +128,10 @@ test('linked guides enforce important-file coverage and validate all range links
     const save = () => writeFile(f.output, JSON.stringify(data)); await save();
     const published = await core.publish(f.root, f.output);
     const pointer = await readFile(published.file, 'utf8');
-    assert.equal((await core.load(f.root, f.selection)).data.guide[0].links.length, 2);
+    const loaded = (await core.load(f.root, f.selection)).data;
+    assert.deepEqual(loaded.steps[0].files, ['file [x].txt', 'caller.txt'], 'Legacy links become the step files they cover');
+    assert.deepEqual(loaded.maps[0].edges, [{ from: 'n1', to: 'n2' }]);
+    assert.match(loaded.evidence[0], /Execution has not been verified/);
     const original = data.guide[0].links.shift(); await save();
     await assert.rejects(core.publish(f.root, f.output), /Important file missing.*file \[x\]/);
     assert.equal(await readFile(published.file, 'utf8'), pointer, 'Invalid publication leaves the existing analysis intact');
@@ -147,20 +153,24 @@ test('legacy guides migrate without losing targets, and numbered titles are pres
     f.data.guide[0].title = '1. 1. Review the word'; await f.save();
     await core.publish(f.root, f.output);
     const state = await core.load(f.root, f.selection);
-    assert.equal(state.data.version, 2);
+    assert.equal(state.data.version, 3); assert.equal(state.data.legacy, 1);
     assert.deepEqual(state.data.files[0].labels, ['behaviour']);
-    assert.deepEqual(state.data.guide[0].links[0], { path: 'file [x].txt', label: 'file [x].txt', annotation: 0 });
+    assert.deepEqual(state.data.steps[0].files, ['file [x].txt']);
+    assert.match(state.data.steps[0].body, /\[file \\\[x\\\]\.txt\]\(<file \[x\]\.txt#R2-R2>\)/, 'Annotation targets become exact range links');
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
-    const { briefHtml } = require('../../out/enrichmentBrief.js');
+    const { walkthroughHtml } = require('../../out/enrichmentWalkthrough.js');
     const { guideTitle } = require('../../out/enrichmentPresentation.js');
-    assert.equal(guideTitle(state.data.guide[0].title), 'Review the word');
+    assert.equal(guideTitle(state.data.steps[0].title), 'Review the word');
     assert.equal(guideTitle('2.0 compatibility'), '2.0 compatibility');
-    assert.match(briefHtml(state), /class="guide-title"[^>]*>Review the word<\/button>/);
+    const page = walkthroughHtml({ state });
+    assert.match(page.html, /<h3>Review the word<\/h3>/);
+    assert.deepEqual(page.targets, [{ path: 'file [x].txt', range: { side: 'after', startLine: 2, endLine: 2 } }]);
 });
 
 test('the bundled skill example validates against real captured source and range contents', async t => {
     const f = await fixture(t);
+    f.git('checkout', '--', 'file [x].txt');
     const example = JSON.parse(await readFile(path.join(extensionRoot, 'skills/enrich-pr/references/example.json'), 'utf8'));
     for (const file of example.files) {
         await mkdir(path.dirname(path.join(f.root, file.path)), { recursive: true });
@@ -186,4 +196,99 @@ test('clearing enrichment removes all runs without touching source or following 
     await symlink(outside, loc.directory);
     await assert.rejects(core.clear(f.root), /symbolic link/);
     assert.equal(await readFile(path.join(outside, 'keep'), 'utf8'), 'keep');
+});
+
+async function walkthrough(t) {
+    const f = await fixture(t);
+    await writeFile(path.join(f.root, 'file [x].txt'), Array.from({ length: 30 }, (_, n) => n === 1 ? 'three' : n === 24 ? 'far change' : `line ${n + 1}`).join('\n') + '\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Long base');
+    const base = f.git('rev-parse', 'HEAD');
+    await writeFile(path.join(f.root, 'file [x].txt'), Array.from({ length: 30 }, (_, n) => n === 1 ? 'four' : n === 24 ? 'far change' : `line ${n + 1}`).join('\n') + '\n');
+    await writeFile(path.join(f.root, 'caller.txt'), 'forward\nargument\n');
+    const selection = { left: base, right: null };
+    const snapshot = await core.context(f.root, selection);
+    const data = { version: 3, snapshotId: snapshot.id, producer: 'Fixture agent', title: 'Change the word',
+        summary: 'The [second line](<file [x].txt#R2>) changes and the [caller](caller.txt) forwards it.',
+        context: [{ title: 'Words', body: 'Words are read **line by line**.' }],
+        maps: [{ kind: 'dependencies', title: 'Calls', nodes: [{ id: 'caller', label: 'Caller', step: 2, path: 'caller.txt' }, { id: 'word', label: 'Word', step: 1 }], edges: [{ from: 'caller', to: 'word', label: 'reads' }] }],
+        steps: [{ title: 'Change the word', body: 'See [before](<file [x].txt#L2-L2>) and [step 2](#step-2).', files: ['file [x].txt'] },
+            { title: 'Forward it', body: 'Plumbing.', files: ['caller.txt'] }],
+        files: [{ path: 'file [x].txt', priority: 'important', labels: ['behaviour'], reason: 'Changes the word.', annotations: [
+            { side: 'after', startLine: 2, endLine: 2, title: 'Word', body: 'Changed.' },
+            { side: 'after', startLine: 20, endLine: 21, severity: 'medium', title: 'Far away', body: 'Unchanged lines this finding depends on.' },
+        ] }],
+        focus: [], evidence: [], questions: ['Not run.'] };
+    const output = path.join(f.directory, 'walkthrough.json');
+    const save = () => writeFile(output, JSON.stringify(data));
+    await save();
+    return { ...f, base, selection, snapshot, data, output, save };
+}
+
+test('version 3 walkthroughs partition every changed file and validate every inline link against real content', async t => {
+    const w = await walkthrough(t);
+    await core.validateFile(w.root, w.output);
+    const expectError = async (mutate, pattern) => {
+        const original = JSON.stringify(w.data); mutate(w.data); await w.save();
+        await assert.rejects(core.validateFile(w.root, w.output), pattern);
+        for (const key of Object.keys(w.data)) delete w.data[key];
+        Object.assign(w.data, JSON.parse(original)); await w.save();
+    };
+    await expectError(d => { d.steps[1].files = []; }, /steps\[1\]\.files/);
+    await expectError(d => { d.steps.pop(); d.maps = []; d.steps[0].body = 'x'; }, /exactly one step\. Missing: caller\.txt/);
+    await expectError(d => { d.steps[1].files.push('file [x].txt'); }, /already in step 1/);
+    await expectError(d => { d.steps[0].files.push('../escape'); }, /not in the exported comparison/);
+    await expectError(d => { d.summary = '[x](https://example.com)'; }, /external URLs/);
+    await expectError(d => { d.summary = '[x](missing.txt)'; }, /compared file path/);
+    await expectError(d => { d.summary = '[x](caller.txt#L1)'; }, /existing regular text side/);
+    await expectError(d => { d.summary = '[x](caller.txt#R1-L2)'; }, /one side/);
+    await expectError(d => { d.focus = ['[x](caller.txt#R9)']; }, /outside the text in caller\.txt/);
+    await expectError(d => { d.questions = ['[x](#step-3)']; }, /step 3 does not exist/);
+    await expectError(d => { d.files[0].annotations[1].severity = 'critical'; }, /severity/);
+    await expectError(d => { d.maps[0].edges[0].to = 'missing'; }, /node ids/);
+    await expectError(d => { d.maps[0].nodes[0].step = 3; }, /1-based step/);
+    await expectError(d => { d.files[0].annotations[0].body = '[x](caller.txt#R5)'; }, /outside the text in caller\.txt/);
+    await expectError(d => { d.html = '<script>'; }, /unknown field/);
+    // Published v3 data is not normalized away.
+    await core.publish(w.root, w.output);
+    assert.deepEqual((await core.load(w.root, w.selection)).data, w.data);
+});
+
+test('walkthrough diffs are verified, include context for annotations and withdraw when the file changes', async t => {
+    const w = await walkthrough(t);
+    const ranges = w.data.files[0].annotations;
+    const [word, caller] = await core.diffs(w.root, w.snapshot.id, [{ path: 'file [x].txt', ranges }, { path: 'caller.txt' }]);
+    assert.equal(word.status, 'ok'); assert.equal(word.added, 1); assert.equal(word.removed, 1);
+    assert.deepEqual(word.hunks[0].rows.filter(r => r.t !== ' ').map(r => [r.t, r.o ?? r.n, r.s]), [['-', 2, 'three'], ['+', 2, 'four']]);
+    const context = word.hunks.find(h => h.context);
+    assert.deepEqual(context.rows.map(r => [r.o, r.n, r.s]), [[20, 20, 'line 20'], [21, 21, 'line 21']], 'Annotated unchanged lines are shown in place');
+    assert.deepEqual(caller.hunks[0].rows.map(r => [r.t, r.n, r.s]), [['+', 1, 'forward'], ['+', 2, 'argument']], 'Untracked files are all added');
+    assert.deepEqual(core.parseHunks('@@ -1 +1,2 @@\n--- not a header\n+++ also content\n+x\n\\ No newline at end of file\n').flatMap(h => h.rows.map(r => r.t + r.s)),
+        ['--- not a header', '+++ also content', '+x'], 'Hunk bodies are parsed by count, not by prefix guesses');
+    await writeFile(path.join(w.root, 'caller.txt'), 'edited\n');
+    assert.equal((await core.diffs(w.root, w.snapshot.id, [{ path: 'caller.txt' }]))[0].status, 'stale');
+    assert.equal((await core.diffs(w.root, w.snapshot.id, [{ path: '../outside' }]))[0].status, 'missing');
+});
+
+test('the walkthrough page renders Markdown as inert extension markup with indexed navigation only', async t => {
+    const w = await walkthrough(t);
+    await core.publish(w.root, w.output);
+    const state = await core.load(w.root, w.selection);
+    const diffs = await core.diffs(w.root, w.snapshot.id, [{ path: 'file [x].txt', ranges: w.data.files[0].annotations }, { path: 'caller.txt' }]);
+    const { createRequire } = await import('node:module');
+    const { walkthroughHtml } = createRequire(import.meta.url)('../../out/enrichmentWalkthrough.js');
+    w.data.steps[1].body = 'Raw <script>alert(1)</script> and ![image](https://example.com/x.png) and `<b>` and **bold [link](caller.txt)**';
+    const page = walkthroughHtml({ state: { ...state, data: w.data }, diffs: new Map(diffs.map(d => [d.path, d])), reviewed: ['caller.txt'], step: 2 });
+    assert.ok(!/<script>alert|<img|<b>/.test(page.html));
+    assert.match(page.html, /Raw &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+    assert.match(page.html, /<strong>bold <a class="code-link" href="#" data-target="\d+"/);
+    assert.ok(!page.html.includes('https://example.com/x.png"'), 'External URLs never become attributes');
+    assert.match(page.html, /<a class="step-link" href="#step-2" data-jump="2">step 2<\/a>/);
+    assert.match(page.html, /id="note-0-1"/, 'Findings are placed in the diff');
+    assert.match(page.html, /class="badge sev-medium">Medium/);
+    assert.match(page.html, /REVIEWED=\[\d\],INITIAL_STEP=2/);
+    assert.match(page.html, /<g class="edge" data-from="caller" data-to="word"><path d="[^"]+" marker-end="url\(#arrow-0\)"\/>/);
+    assert.deepEqual(page.targets.slice(0, 3), [
+        { path: 'file [x].txt', range: { side: 'after', startLine: 2, endLine: 2 } }, { path: 'caller.txt' },
+        { path: 'file [x].txt', range: { side: 'before', startLine: 2, endLine: 2 } }]);
+    assert.deepEqual(page.files.slice().sort(), ['caller.txt', 'file [x].txt']);
 });

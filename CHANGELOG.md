@@ -1,10 +1,18 @@
 ## Unreleased
 
-- Follow the branch merge-base automatically, naming origin/main when it matches;
-  preserve explicit base choices and detect target branch advances.
-- Add Clear All Review State to the repository menu, with a scoped confirmation,
-  sync-safe review reset, enrichment removal and comparison/filter reset.
-
+- Replace the Review Brief with a Review Walkthrough page, version 3 of the
+  enrichment format. Steps in reading order cover every changed file exactly once
+  and show its real, verified diff with the agent's notes and severity-ranked
+  findings placed under the relevant lines. The page adds a background overview
+  of the touched code, directed maps that follow the reader through the steps,
+  linked Markdown prose, review-checkbox progress per step and keyboard navigation.
+- Render enrichment comments as Markdown, with finding severity and links to
+  related diffs and steps through a single narrowly trusted command.
+- Rewrite the enrich-pr skill, drawing on Trail of Bits' review-walkthrough and
+  Warp's pr-walkthrough: build understanding from the whole codebase, partition
+  the diff in reading order, size the walkthrough to the change, keep the system
+  overview free of claims about the change, and anchor findings to the lines
+  where they occur.
 - Make enrichment guides linked walkthroughs with multiple diff/range targets per
   step and mandatory coverage of important files; fix duplicate guide numbering.
 - Add independent attention levels, combinable text labels and coloured Review

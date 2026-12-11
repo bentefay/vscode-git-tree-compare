@@ -1,398 +1,77 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Git Tree Compare review walkthrough (version 3)",
+  "description": "Structure only. `enrich validate` also checks that steps partition every compared file, that links and annotations point at real lines, whitespace claims, and snapshot freshness. Fields marked Markdown accept the subset: paragraphs, - and 1. lists, `code`, **bold**, *emphasis*, > quotes, fenced code blocks, and links [label](path), [label](path#R12-R18) (after side), [label](path#L4-L9) (before side) or [label](#step-N). Wrap paths with spaces or parentheses in <angle brackets>. No HTML, images or external URLs.",
   "type": "object",
   "additionalProperties": false,
+  "required": ["version", "snapshotId", "producer", "title", "summary", "context", "maps", "steps", "files", "focus", "evidence", "questions"],
   "properties": {
-    "version": {
-      "const": 2
+    "version": { "const": 3 },
+    "snapshotId": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "The `id` from `enrich context`." },
+    "producer": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Your agent and model name." },
+    "title": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Plain-text title for the change." },
+    "summary": { "$ref": "#/$defs/markdown", "maxLength": 3000, "description": "Markdown. The problem and the observable before/after behaviour, in a few sentences." },
+    "context": {
+      "type": "array", "maxItems": 6,
+      "description": "How the touched subsystem works today, independent of this change. Must stay true with the change removed.",
+      "items": { "type": "object", "additionalProperties": false, "required": ["title", "body"], "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "$ref": "#/$defs/markdown", "maxLength": 1500 }
+      } }
     },
-    "snapshotId": {
-      "type": "string",
-      "pattern": "^[a-f0-9]{64}$"
+    "maps": {
+      "type": "array", "maxItems": 3,
+      "description": "Small directed maps of the change. Edge labels read from source to target.",
+      "items": { "type": "object", "additionalProperties": false, "required": ["kind", "title", "nodes", "edges"], "properties": {
+        "kind": { "enum": ["flow", "dependencies", "journey"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "nodes": { "type": "array", "minItems": 2, "maxItems": 12, "items": { "type": "object", "additionalProperties": false, "required": ["id", "label"], "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,39}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "detail": { "type": "string", "minLength": 1, "maxLength": 300, "description": "Plain text shown when the node is selected." },
+          "step": { "type": "integer", "minimum": 1, "description": "1-based step that explains this node." },
+          "path": { "type": "string", "description": "A compared file path." }
+        } } },
+        "edges": { "type": "array", "maxItems": 24, "items": { "type": "object", "additionalProperties": false, "required": ["from", "to"], "properties": {
+          "from": { "type": "string" }, "to": { "type": "string" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 60 }
+        } } }
+      } }
     },
-    "producer": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 100
-    },
-    "summary": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 6000
+    "steps": {
+      "type": "array", "maxItems": 60,
+      "description": "Reading order. Every compared file appears in exactly one step's `files`; its real diff is shown in that step.",
+      "items": { "type": "object", "additionalProperties": false, "required": ["title", "body", "files"], "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 160, "description": "Unnumbered; the UI numbers steps." },
+        "body": { "$ref": "#/$defs/markdown", "maxLength": 4000 },
+        "files": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      } }
     },
     "files": {
-      "type": "array",
-      "minItems": 0,
-      "maxItems": 2000,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096
-          },
-          "priority": {
-            "enum": [
-              "low",
-              "normal",
-              "important"
-            ]
-          },
-          "labels": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 4,
-            "items": {
-              "enum": [
-                "behaviour",
-                "refactor",
-                "plumbing",
-                "configuration",
-                "schema",
-                "tests",
-                "docs",
-                "dependencies",
-                "generated",
-                "formatting",
-                "whitespace",
-                "other"
-              ]
-            },
-            "uniqueItems": true
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
-          },
-          "annotations": {
-            "type": "array",
-            "minItems": 0,
-            "maxItems": 20,
-            "items": {
-              "$ref": "#/$defs/annotation"
-            }
-          }
-        },
-        "required": [
-          "path",
-          "priority",
-          "labels",
-          "reason",
-          "annotations"
-        ]
-      }
+      "type": "array", "maxItems": 2000,
+      "items": { "type": "object", "additionalProperties": false, "required": ["path", "priority", "labels", "reason", "annotations"], "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "priority": { "enum": ["low", "normal", "important"] },
+        "labels": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true,
+          "items": { "enum": ["behaviour", "refactor", "plumbing", "configuration", "schema", "tests", "docs", "dependencies", "generated", "formatting", "whitespace", "other"] } },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "annotations": { "type": "array", "maxItems": 20, "items": { "type": "object", "additionalProperties": false,
+          "required": ["side", "startLine", "endLine", "title", "body"], "properties": {
+            "side": { "enum": ["before", "after"] },
+            "startLine": { "type": "integer", "minimum": 1 },
+            "endLine": { "type": "integer", "minimum": 1 },
+            "scope": { "enum": ["file", "comparison"] },
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "body": { "$ref": "#/$defs/markdown", "maxLength": 4000 },
+            "severity": { "enum": ["high", "medium", "low"], "description": "Present only for a finding: a suspected defect or risk the code supports." }
+          } } }
+      } }
     },
-    "guide": {
-      "type": "array",
-      "minItems": 0,
-      "maxItems": 100,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "title": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "description": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000
-          },
-          "links": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 12,
-            "items": {
-              "$ref": "#/$defs/link"
-            }
-          }
-        },
-        "required": [
-          "title",
-          "description",
-          "links"
-        ]
-      }
-    },
-    "brief": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "visuals": {
-          "type": "array",
-          "minItems": 0,
-          "maxItems": 3,
-          "items": {
-            "oneOf": [
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "const": "flow"
-                  },
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "steps": {
-                    "type": "array",
-                    "minItems": 2,
-                    "maxItems": 12,
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "properties": {
-                        "label": {
-                          "type": "string",
-                          "minLength": 1,
-                          "maxLength": 200
-                        },
-                        "links": {
-                          "type": "array",
-                          "minItems": 0,
-                          "maxItems": 12,
-                          "items": {
-                            "$ref": "#/$defs/link"
-                          }
-                        }
-                      },
-                      "required": [
-                        "label",
-                        "links"
-                      ]
-                    }
-                  }
-                },
-                "required": [
-                  "kind",
-                  "title",
-                  "steps"
-                ]
-              },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "kind": {
-                    "enum": [
-                      "tree",
-                      "pseudocode",
-                      "diff"
-                    ]
-                  },
-                  "title": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
-                  },
-                  "body": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 4000
-                  },
-                  "links": {
-                    "type": "array",
-                    "minItems": 0,
-                    "maxItems": 12,
-                    "items": {
-                      "$ref": "#/$defs/link"
-                    }
-                  }
-                },
-                "required": [
-                  "kind",
-                  "title",
-                  "body",
-                  "links"
-                ]
-              }
-            ]
-          }
-        },
-        "focus": {
-          "type": "array",
-          "minItems": 0,
-          "maxItems": 8,
-          "items": {
-            "$ref": "#/$defs/linkedText"
-          }
-        },
-        "evidence": {
-          "type": "array",
-          "minItems": 0,
-          "maxItems": 8,
-          "items": {
-            "$ref": "#/$defs/linkedText"
-          }
-        },
-        "unknowns": {
-          "type": "array",
-          "minItems": 0,
-          "maxItems": 8,
-          "items": {
-            "$ref": "#/$defs/linkedText"
-          }
-        }
-      },
-      "required": [
-        "visuals",
-        "focus",
-        "evidence",
-        "unknowns"
-      ]
-    }
+    "focus": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/markdown", "maxLength": 1500 }, "description": "Decisions that need human judgement." },
+    "evidence": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/markdown", "maxLength": 1500 }, "description": "What tests or observed runs establish, with their scope." },
+    "questions": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/markdown", "maxLength": 1500 }, "description": "Unresolved intent, missing verification and assumptions." }
   },
-  "required": [
-    "version",
-    "snapshotId",
-    "producer",
-    "summary",
-    "files",
-    "guide",
-    "brief"
-  ],
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
-    "range": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "side": {
-          "enum": [
-            "before",
-            "after"
-          ]
-        },
-        "startLine": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000000
-        },
-        "endLine": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000000
-        },
-        "scope": {
-          "enum": [
-            "file",
-            "comparison"
-          ]
-        }
-      },
-      "required": [
-        "side",
-        "startLine",
-        "endLine"
-      ]
-    },
-    "annotation": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "side": {
-          "enum": [
-            "before",
-            "after"
-          ]
-        },
-        "startLine": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000000
-        },
-        "endLine": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1000000
-        },
-        "scope": {
-          "enum": [
-            "file",
-            "comparison"
-          ]
-        },
-        "title": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "body": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 6000
-        }
-      },
-      "required": [
-        "side",
-        "startLine",
-        "endLine",
-        "title",
-        "body"
-      ]
-    },
-    "link": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
-        },
-        "label": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 200
-        },
-        "annotation": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "range": {
-          "$ref": "#/$defs/range"
-        }
-      },
-      "required": [
-        "path",
-        "label"
-      ],
-      "not": {
-        "required": [
-          "annotation",
-          "range"
-        ]
-      }
-    },
-    "linkedText": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "text": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000
-        },
-        "links": {
-          "type": "array",
-          "minItems": 0,
-          "maxItems": 12,
-          "items": {
-            "$ref": "#/$defs/link"
-          }
-        }
-      },
-      "required": [
-        "text",
-        "links"
-      ]
-    }
-  },
-  "description": "Version 2. CLI validation additionally checks important-file guide coverage, paths, line bounds, content freshness, 200 total annotations, 500 total links and whitespace claims. Existing version 1 publications remain readable."
+    "markdown": { "type": "string", "minLength": 1 }
+  }
 }

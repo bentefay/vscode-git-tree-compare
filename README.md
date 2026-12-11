@@ -223,30 +223,43 @@ checks now always validate content.
 
 ## Agent-assisted review
 
-Use the bundled **enrich-pr** skill with a locally checked-out PR to add three
-complementary views from one analysis:
+Use the bundled **enrich-pr** skill with a locally checked-out PR. One analysis
+drives three views:
 
-- **File labels and explanations:** important/plumbing/tests/whitespace labels in
-  the existing tree, plus collapsed, read-only explanations on exact code ranges.
-- **Review Guide:** a pane that starts collapsed, with a suggested reading order
-  and linked explanations covering every important file. Expand a step to open
-  its individual file/range targets; titles are numbered once by the UI.
-- **Review Brief:** an on-demand overview with linked flow diagrams or code
-  sketches, the full guide, review focus, evidence, unknowns and filterable file cards. Open it from the view menu or Command Palette.
+- **Review Walkthrough:** an on-demand page that reads like a document. It
+  contains:
+  - the purpose of the change;
+  - **Where to focus**: decisions to judge, and findings ranked by severity;
+  - **How it works today**: background on the touched code that stays true
+    without the change;
+  - small directed **maps** whose numbered nodes jump to steps;
+  - the **walkthrough** itself: numbered steps in reading order, where every
+    changed file appears exactly once with its real diff and the agent's notes
+    and findings under the lines they describe;
+  - open questions, evidence and a filterable file index.
 
-Attention is independent of the type of change: **important**, **normal**, or
-**low attention**. The tree uses text labels and keeps its normal file/status
-icons. The Review Brief colours important and low-attention tags. Existing
-purple changed-since-review filenames remain visible.
-Labels can be combined: a generated schema can be important. **Plumbing** means
-routine parameter/field forwarding or repetitive call-site changes; its guide
-should link to the substantive decision elsewhere. Labels do not approve files.
+  Every prose link, line number and **Open diff** button opens the editor diff
+  at that place. With review checkboxes enabled, each step shows how many of its
+  files you have reviewed. Press `j` and `k` to move between steps. Open the page
+  from the Review Guide menu or the Command Palette.
+- **Review Guide:** a pane that starts collapsed and lists the same steps.
+  Selecting a step opens the walkthrough there; expand it to open its files.
+- **File labels and explanations:** attention and type labels in the tree, plus
+  collapsed, read-only comments on exact code ranges. The comments render
+  formatting, show a finding's severity, and link to related diffs and steps.
 
-Guide steps can link to several related diffs, including exact before/after line
-ranges or inline explanations. Every important file must have a guide link;
-validation rejects incomplete coverage. The brief also links claims and flow
-steps directly to their supporting diffs. Old analyses remain readable, including
-previously numbered titles.
+Attention is independent of the type of change: **important**, **normal** or
+**low attention**. The tree uses text labels, notes findings, and keeps its normal
+file/status icons and purple changed-since-review filenames. Labels can be
+combined: a generated schema can be important. **Plumbing** means routine
+parameter/field forwarding or repetitive call-site changes. Labels and findings
+never approve files.
+
+Validation requires every changed file to appear in exactly one step. Each link
+must point at real lines of a compared file or at an existing step. Agent prose is
+a small Markdown subset rendered by the extension: raw HTML, images and external
+URLs are inert. Earlier analysis formats remain readable; files they did not cover
+appear in a final **Other changes** step.
 
 Install the skill from this source checkout:
 

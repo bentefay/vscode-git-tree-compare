@@ -201,7 +201,7 @@ function object(value, allowed, where) {
 function string(value, max, where) { if (typeof value !== 'string' || !value.trim() || value.length > max) fail(`${where}: expected nonempty text, at most ${max} characters`); }
 function array(value, max, where) { if (!Array.isArray(value) || value.length > max) fail(`${where}: expected an array of at most ${max} entries`); }
 function validate(data, snapshot) {
-    if (data?.version === 2) return format.validate(data, snapshot);
+    if (data?.version === 2 || data?.version === 3) return format.validate(data, snapshot);
     object(data, ['version', 'snapshotId', 'producer', 'summary', 'files', 'guide'], 'result');
     if (data.version !== 1 || !ID.test(data.snapshotId) || data.snapshotId !== snapshot.id) fail('Expected version 1 and the exported snapshotId');
     string(data.producer, 100, 'producer'); string(data.summary, 6000, 'summary');
@@ -251,23 +251,23 @@ async function sideBytes(snapshot, file, side) {
     } finally { await handle.close(); }
 }
 async function validateContent(data, snapshot) {
-    data = format.normalize(data);
     const byPath = new Map(snapshot.files.map(f => [f.path, f]));
     const ranges = new Map();
-    for (const link of format.links(data)) if (link.range) {
-        if (!ranges.has(link.path)) ranges.set(link.path, []);
-        ranges.get(link.path).push(link.range);
+    for (const { path: file, range } of format.ranges(data)) {
+        if (!ranges.has(file)) ranges.set(file, []);
+        ranges.get(file).push(range);
     }
-    await bounded(data.files, async file => {
-        const source = byPath.get(file.path), cache = new Map();
+    const labelled = new Map(format.normalize(data).files.filter(file => file.labels.includes('whitespace')).map(file => [file.path, file]));
+    await bounded([...new Set([...ranges.keys(), ...labelled.keys()])], async file => {
+        const source = byPath.get(file), cache = new Map();
         const bytes = async side => { if (!cache.has(side)) cache.set(side, await sideBytes(snapshot, source, side)); return cache.get(side); };
-        for (const note of [...file.annotations, ...(ranges.get(file.path) || [])]) {
+        for (const note of ranges.get(file) || []) {
             const content = await bytes(note.side);
-            if (content.includes(0) || note.endLine > content.toString('utf8').split('\n').length) fail(`Annotation is outside the text in ${file.path}`);
+            if (content.includes(0) || note.endLine > content.toString('utf8').split('\n').length) fail(`Line range ${note.side} ${note.startLine}–${note.endLine} is outside the text in ${file}`);
         }
-        if (file.labels.includes('whitespace')) {
+        if (labelled.has(file)) {
             const a = source.before ? await bytes('before') : Buffer.alloc(0), b = source.after ? await bytes('after') : Buffer.alloc(0);
-            if (a.includes(0) || b.includes(0) || !source.before || !source.after || source.before.mode !== source.after.mode || a.equals(b) || a.toString('utf8').replace(/\s/g, '') !== b.toString('utf8').replace(/\s/g, '')) fail(`Whitespace label is not supported by the actual diff: ${file.path}`);
+            if (a.includes(0) || b.includes(0) || !source.before || !source.after || source.before.mode !== source.after.mode || a.equals(b) || a.toString('utf8').replace(/\s/g, '') !== b.toString('utf8').replace(/\s/g, '')) fail(`Whitespace label is not supported by the actual diff: ${file}`);
         }
     });
 }
@@ -318,10 +318,102 @@ async function load(repo, selection) {
     return { directory: loc.directory, publicationId: pointer.run, current: snapshot.id === now.id, fresh, data: format.normalize(run.data), snapshot };
 }
 
+const MAX_DIFF_ROWS = 4000;
+function splitLines(buffer) {
+    const lines = buffer.toString('utf8').split('\n');
+    if (lines.length && lines[lines.length - 1] === '') lines.pop();
+    return lines.map(line => line.endsWith('\r') ? line.slice(0, -1) : line);
+}
+function parseHunks(output) {
+    const lines = output.split('\n'), hunks = [];
+    for (let i = 0; i < lines.length;) {
+        const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(lines[i++]);
+        if (!m) continue;
+        const hunk = { oldStart: +m[1], oldLines: m[2] === undefined ? 1 : +m[2], newStart: +m[3], newLines: m[4] === undefined ? 1 : +m[4], header: m[5].trim(), rows: [] };
+        let o = hunk.oldStart, n = hunk.newStart, oldLeft = hunk.oldLines, newLeft = hunk.newLines;
+        while ((oldLeft > 0 || newLeft > 0) && i < lines.length) {
+            const line = lines[i++], kind = line[0], value = line.slice(1).replace(/\r$/, '');
+            if (kind === '\\') continue;
+            if (kind === '-') { hunk.rows.push({ t: '-', o: o++, s: value }); oldLeft--; }
+            else if (kind === '+') { hunk.rows.push({ t: '+', n: n++, s: value }); newLeft--; }
+            else { hunk.rows.push({ t: ' ', o: o++, n: n++, s: value }); oldLeft--; newLeft--; }
+        }
+        hunks.push(hunk);
+    }
+    return hunks;
+}
+/** Adds unchanged lines so that every requested range is visible beside the diff. */
+function withContext(hunks, requested, before, after) {
+    const shown = { before: new Set(), after: new Set() };
+    for (const row of hunks.flatMap(h => h.rows)) { if (row.o) shown.before.add(row.o); if (row.n) shown.after.add(row.n); }
+    const delta = (line, side) => hunks.reduce((sum, h) => {
+        const end = side === 'after' ? (h.newLines ? h.newStart + h.newLines - 1 : h.newStart) : (h.oldLines ? h.oldStart + h.oldLines - 1 : h.oldStart);
+        return end < line ? sum + h.newLines - h.oldLines : sum;
+    }, 0);
+    const wanted = new Map();
+    for (const range of requested) {
+        const total = range.side === 'after' ? after.length : before.length;
+        for (let line = range.startLine; line <= Math.min(range.endLine, total, range.startLine + 400); line++) {
+            if (shown[range.side].has(line)) continue;
+            const o = range.side === 'before' ? line : line - delta(line, 'after');
+            const n = range.side === 'after' ? line : line + delta(line, 'before');
+            if (o >= 1 && n >= 1 && !shown.after.has(n)) wanted.set(n, { t: ' ', o, n, s: after[n - 1] ?? before[o - 1] ?? '' });
+        }
+    }
+    const extra = [];
+    for (const row of [...wanted.values()].sort((a, b) => a.n - b.n)) {
+        const last = extra[extra.length - 1];
+        if (last && last.rows[last.rows.length - 1].n === row.n - 1) last.rows.push(row);
+        else extra.push({ oldStart: row.o, oldLines: 0, newStart: row.n, newLines: 0, header: '', context: true, rows: [row] });
+    }
+    for (const hunk of extra) { hunk.oldLines = hunk.newLines = hunk.rows.length; }
+    const key = h => h.rows.find(r => r.n)?.n ?? h.newStart + 0.5;
+    return [...hunks, ...extra].sort((a, b) => key(a) - key(b));
+}
+async function fileDiff(snapshot, file, requested) {
+    if (!file) return { status: 'missing' };
+    if (file.unsupported) return { status: 'unsupported', message: file.unsupported };
+    let before = [], after = [];
+    try {
+        if (file.before) before = splitLines(await sideBytes(snapshot, file, 'before'));
+        if (file.after) after = splitLines(await sideBytes(snapshot, file, 'after'));
+    } catch (error) {
+        if (/File changed|Unsupported/.test(error.message)) return { status: 'stale' };
+        throw error;
+    }
+    let hunks;
+    if (!file.before || !file.after) {
+        const lines = file.before ? before : after;
+        hunks = lines.length ? [{ oldStart: file.before ? 1 : 0, oldLines: file.before ? lines.length : 0, newStart: file.after ? 1 : 0, newLines: file.after ? lines.length : 0, header: '',
+            rows: lines.map((s, i) => file.before ? { t: '-', o: i + 1, s } : { t: '+', n: i + 1, s }) }] : [];
+    } else {
+        const paths = file.source === file.path ? [file.path] : [file.source, file.path];
+        const output = await git(snapshot.repo, ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--find-renames', '--unified=3',
+            snapshot.left, ...(snapshot.right ? [snapshot.right] : []), '--', ...paths]);
+        hunks = withContext(parseHunks(output.toString('utf8')), requested, before, after);
+    }
+    let rows = 0, truncated = false;
+    hunks = hunks.filter(hunk => { if (rows >= MAX_DIFF_ROWS) { truncated = true; return false; } rows += hunk.rows.length; return true; });
+    const added = hunks.reduce((n, h) => n + (h.context ? 0 : h.rows.filter(r => r.t === '+').length), 0);
+    const removed = hunks.reduce((n, h) => n + (h.context ? 0 : h.rows.filter(r => r.t === '-').length), 0);
+    return { status: 'ok', hunks, added, removed, truncated, beforeLines: before.length, afterLines: after.length };
+}
+/** Read-only diff rows for the walkthrough page; content is verified against the snapshot. */
+async function diffs(repo, snapshotId, requests) {
+    const loc = await location(repo), snapshot = await getSnapshot(loc, snapshotId);
+    if (!Array.isArray(requests) || requests.length > MAX_FILES) fail('Expected at most 2000 diff requests');
+    const byPath = new Map(snapshot.files.map(f => [f.path, f]));
+    return bounded(requests, async request => {
+        const ranges = Array.isArray(request?.ranges) ? request.ranges.filter(r => ['before', 'after'].includes(r?.side) && Number.isSafeInteger(r.startLine) && Number.isSafeInteger(r.endLine) && r.startLine >= 1 && r.endLine >= r.startLine).slice(0, 40) : [];
+        try { return { path: request.path, ...await fileDiff(snapshot, byPath.get(request.path), ranges) }; }
+        catch (error) { return { path: request.path, status: 'error', message: error.message }; }
+    });
+}
+
 async function clear(repo) {
     const loc = await location(repo);
     await secureDirectory(loc); // Reject redirects before deleting only our own storage.
     await fs.rm(loc.directory, { recursive: true, force: true });
 }
 
-module.exports = { clear, KINDS, LIMIT, hash, relative, location, saveSelection, capture, context, validate, validateFile, publish, load, readJSON };
+module.exports = { clear, diffs, parseHunks, KINDS, LIMIT, hash, relative, location, saveSelection, capture, context, validate, validateFile, publish, load, readJSON };

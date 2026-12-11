@@ -1,33 +1,63 @@
 {
-  "version": 2,
+  "version": 3,
   "snapshotId": "0000000000000000000000000000000000000000000000000000000000000000",
   "producer": "Example agent — replace with your name",
-  "summary": "Invitation creation now requires an organisation-level permission check before saving. Callers forward the organisation ID so the check can run at the creation boundary.",
-  "files": [
-    { "path": "src/invitations.ts", "priority": "important", "labels": ["behaviour"], "reason": "Defines which organisation's permission is checked and ensures denial precedes persistence.", "annotations": [] },
-    { "path": "src/invitation-route.ts", "priority": "low", "labels": ["plumbing"], "reason": "Forwards the existing organisation ID; the permission decision lives in invitations.ts.", "annotations": [] },
-    { "path": "test/invitations.test.ts", "priority": "normal", "labels": ["tests"], "reason": "Adds an observable denial case; execution has not been verified.", "annotations": [] }
+  "title": "Require organisation permission before creating invitations",
+  "summary": "Anyone signed in could create an invitation for any organisation. Creation now checks the **requested** organisation's `invite` permission before saving, and the route forwards that organisation instead of the sender's default.",
+  "context": [
+    { "title": "Invitations", "body": "`createInvitation` in `src/invitations.ts` is the single write path for invitations: it builds the record, persists it and enqueues the email. Routes stay thin and pass validated request data through." },
+    { "title": "Permissions", "body": "`permissions.can(user, action, organisationId)` answers per-organisation questions from cached memberships. A user can belong to several organisations, so the organisation must come from the request rather than the session's default." }
   ],
-  "guide": [
+  "maps": [
     {
-      "title": "Check permissions before creating an invitation",
-      "description": "The creation function checks permission before persisting. Verify that it checks the requested organisation rather than the sender's default organisation. The route only threads the existing organisation ID through; the substantive decision is in the creation function.",
-      "links": [
-        { "path": "src/invitations.ts", "label": "Check permission before persistence", "range": { "side": "after", "startLine": 10, "endLine": 18 } },
-        { "path": "src/invitation-route.ts", "label": "Follow the organisation ID through the route" },
-        { "path": "test/invitations.test.ts", "label": "Inspect the denial regression test" }
+      "kind": "flow",
+      "title": "Creating an invitation",
+      "nodes": [
+        { "id": "route", "label": "POST /invitations", "detail": "Reads the organisation ID from the request body.", "step": 2, "path": "src/invitation-route.ts" },
+        { "id": "create", "label": "createInvitation", "detail": "Checks permission, then persists.", "step": 1, "path": "src/invitations.ts" },
+        { "id": "store", "label": "Invitation store", "detail": "Reached only after the check passes." },
+        { "id": "test", "label": "Denial test", "detail": "Asserts nothing is stored when the check fails.", "step": 3, "path": "test/invitations.test.ts" }
+      ],
+      "edges": [
+        { "from": "route", "to": "create", "label": "forwards organisation" },
+        { "from": "create", "to": "store", "label": "persists if allowed" },
+        { "from": "test", "to": "create", "label": "exercises denial" }
       ]
     }
   ],
-  "brief": {
-    "visuals": [
-      { "kind": "flow", "title": "Creation path", "steps": [
-        { "label": "Route forwards organisation ID", "links": [{ "path": "src/invitation-route.ts", "label": "Open route diff" }] },
-        { "label": "Check permission, then persist", "links": [{ "path": "src/invitations.ts", "label": "Open creation diff" }] }
-      ] }
-    ],
-    "focus": [{ "text": "Review the organisation used by the permission check and the ordering before persistence.", "links": [{ "path": "src/invitations.ts", "label": "Inspect the decision" }] }],
-    "evidence": [{ "text": "The added denial test asserts that an unauthorised request does not create an invitation. I inspected the test but did not execute it.", "links": [{ "path": "test/invitations.test.ts", "label": "Read the denial assertion" }] }],
-    "unknowns": [{ "text": "Test execution has not been verified. No originating spec was supplied; intent above is inferred from the implementation and test.", "links": [] }]
-  }
+  "steps": [
+    {
+      "title": "Check permission before persisting an invitation",
+      "body": "`createInvitation` now calls `permissions.can` with the **requested** organisation and throws `Forbidden` [before anything is saved](src/invitations.ts#R10-R18). Checking at the single write path covers every caller, including the route in [step 2](#step-2).\n\nCheck two things:\n\n- the organisation passed to the check is the request's, not the sender's default;\n- no side effect, including the email enqueue, happens before the check.",
+      "files": ["src/invitations.ts"]
+    },
+    {
+      "title": "Forward the organisation from the route",
+      "body": "The route passes the [request's organisation ID](src/invitation-route.ts#R4-R6) through unchanged. This is plumbing: the decision itself lives in [step 1](#step-1).",
+      "files": ["src/invitation-route.ts"]
+    },
+    {
+      "title": "Cover the denial path",
+      "body": "The new test [creates an invitation without permission](test/invitations.test.ts#R3-R9) and asserts that `Forbidden` is thrown and the store is empty. It does not cover a user who belongs to two organisations.",
+      "files": ["test/invitations.test.ts"]
+    }
+  ],
+  "files": [
+    { "path": "src/invitations.ts", "priority": "important", "labels": ["behaviour"], "reason": "Defines which organisation's permission is checked and makes the denial precede persistence.", "annotations": [
+      { "side": "after", "startLine": 10, "endLine": 12, "title": "Check precedes every side effect", "body": "The check runs before `store.insert` **and** before `mailer.enqueue`, so a denied request leaves no trace." },
+      { "side": "after", "startLine": 14, "endLine": 14, "severity": "medium", "title": "Falls back to the default organisation", "body": "When `organisationId` is missing, this uses `sender.defaultOrganisation`. A client that omits the field is checked against the wrong organisation. The route always sends it today (inferred from [the route](src/invitation-route.ts#R4-R6)), so this matters for other callers. Rejecting a missing ID would remove the ambiguity." }
+    ] },
+    { "path": "src/invitation-route.ts", "priority": "low", "labels": ["plumbing"], "reason": "Forwards the existing organisation ID; the permission decision lives in invitations.ts.", "annotations": [] },
+    { "path": "test/invitations.test.ts", "priority": "normal", "labels": ["tests"], "reason": "Adds an observable denial case; I did not run it.", "annotations": [] }
+  ],
+  "focus": [
+    "Should a missing organisation ID fall back to the sender's default, or be rejected? See the [medium finding](src/invitations.ts#R14)."
+  ],
+  "evidence": [
+    "The [denial test](test/invitations.test.ts#R3-R9) asserts that an unauthorised request throws and stores nothing. I read the test but did not run it."
+  ],
+  "questions": [
+    "No spec was supplied; the intent above is inferred from the implementation and the test.",
+    "The test suite was not run."
+  ]
 }

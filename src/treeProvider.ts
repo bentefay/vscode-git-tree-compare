@@ -2411,6 +2411,14 @@ export class GitTreeCompareProvider implements TreeDataProvider<Element>, Dispos
 
     get enrichmentRepository(): string | undefined { return this.commitsComparison?.repoRoot; }
 
+    /** Repository-relative paths currently checked as reviewed, or undefined when checkboxes are off. */
+    enrichmentReviewedFiles(root: string): string[] | undefined {
+        const comparison = this.comparisons.get(root);
+        if (!this.showCheckboxes || !comparison) { return undefined; }
+        return [...comparison.checkboxStates].filter(([file, info]) => info.state === TreeItemCheckboxState.Checked && !comparison.isDirty(file))
+            .map(([file]) => path.relative(root, file).split(path.sep).join('/'));
+    }
+
     refreshEnrichmentRows(): void {
         // Refresh only materialized rows whose label changed. Invalidating the root
         // resets selection during reveal() and is unnecessary for label-only changes.

@@ -198,7 +198,7 @@ coalesced checks. A narrow watcher on the worktree's enrichment publication
 pointer directory discovers completed runs. It does not watch the source tree.
 Native explanations are created only for visible documents, remain read-only,
 and start collapsed. Guide navigation expands the selected explanation. The
-Review Brief webview is created only on request.
+Review Walkthrough webview is created only on request.
 
 State lives under the resolved per-worktree Git directory at
 `git-tree-compare/enrichment/v1`: immutable `snapshots/` and `runs/`, atomic
@@ -210,50 +210,70 @@ survive unrelated changes, but never attach to edited or dirty file versions.
 No enrichment automatically checks a review checkbox or hides a file.
 
 Snapshots and runs are local and retained until manually removed; they are not
-synced with review approvals. A result is limited to 2 MiB, 2,000 files, 200 notes
-and 100 guide steps, with at most 500 diff links. Binary, oversized and non-regular files can receive summaries,
+synced with review approvals. A version 3 result is limited to 2 MiB, 2,000 files,
+200 notes, 60 steps, 3 maps and 600 links. Binary, oversized and non-regular files can receive summaries,
 but cannot receive code annotations. No server, model API or credentials are
 required. If an agent's sandbox cannot publish into the Git directory, it can
 write validated JSON to an allowed location; use **Import Enrichment JSON** in
 the extension. The import validates freshness again.
 
 
-### Enrichment format version 2
+### Enrichment format version 3
 
-`enrich schema` describes the current authoring format. Snapshot/storage versions
-stay at 1; new analysis documents use version 2. Version 1 analyses remain readable
-and publishable for existing installed skills. They are adapted in memory to the
-new UI without rewriting immutable history or inventing coverage. Newly authored
-version 2 results must link every important file from at least one guide step.
+`enrich schema` describes the current authoring format. Snapshot and storage
+versions stay at 1. New analyses use version 3; versions 1 and 2 remain readable
+and publishable. Older analyses are normalized to the version 3 shape in memory
+for display, without rewriting immutable history or inventing coverage. Files that
+an older guide did not link appear in a final **Other changes** step.
 
-A file has independent `priority` (`important`, `normal`, `low`), one to four
-`labels`, a reason and optional annotations. `plumbing` describes mechanical
-propagation of a change and usually receives low attention; it never forces that
-priority. Generated content, tests and configuration can all be important.
-Whitespace claims remain content-validated. The main tree shows at most two tags
-plus a stale marker; tooltips and the brief show all labels. Enrichment preserves
-the tree's normal file/status icons and last-review filename colours. Attention
-colours apply only to Review Brief tags; theme authors can customise important
-tags with `gitTreeCompare.importantForeground`.
+A version 3 document is one walkthrough:
 
-Guide steps contain an unnumbered title, an explanation and 1–12 labelled diff
-links. Each link targets a listed file and optionally an annotation index or an
-explicit 1-based inclusive before/after range, never both. Native steps expand to
-individual links; clicking the step opens its first target. The UI also removes
-leading numeric prefixes from old agent titles. Range links are validated against
-the actual content, and stale/dirty ranges open a whole-file diff without using
-old anchors. Commands from superseded publications are ignored.
+- **`title` and `summary`**: the purpose of the change.
+- **`context`**: up to six background cards on the code the change touches,
+  written so that they stay true without the change.
+- **`maps`**: up to three directed graphs of kind `flow`, `dependencies` or
+  `journey`, each with 2–12 nodes and labelled edges. A node may name the step
+  that explains it and a compared file.
+- **`steps`**: steps in reading order. Every compared file appears in exactly one
+  step, and the validator reports missing and duplicated paths.
+- **`files`**: attention, labels, a reason and annotations for each file.
+  Annotations with a `severity` (`high`, `medium` or `low`) are findings.
+- **`focus`, `evidence` and `questions`**: Markdown items.
 
-The brief adds linked `focus`, `evidence` and `unknowns` entries, plus up to three
-small visuals: linked flow steps, a text tree, pseudocode or a diff sketch. These
-are bounded data rendered by the extension, with no arbitrary HTML, external
-resources, executable Markdown or diagram runtime. Guide explanations and their
-links are visible together. Filters match any label as well as attention.
+Prose fields use the Markdown subset in `shared/enrichment-markdown.cjs`. The
+validator, the page and native comments share that parser. Its link grammar is:
 
-The bundled skill contains the writing guidance and a complete linked example
-under `skills/enrich-pr/references/example.json`. The CLI tests validate that
-example against real disposable Git content. Global skill installation copies
-references along with the launcher; rerun the installer to update installed skills.
+- `path` for a compared file;
+- `path#R12-R18` for after-side lines and `path#L4-L9` for before-side lines;
+- `#step-N` for a step.
+
+The validator resolves every link and checks its lines against the actual
+snapshot content, the same way it checks annotations.
+
+`priority` and `labels` keep their version 2 meanings. The tree shows at most two
+tags, including a finding count, plus a stale marker; tooltips and the page show
+all labels and findings. Enrichment preserves the tree's normal file/status icons
+and last-review filename colours. Attention colours apply only to page tags;
+theme authors can customise important tags with `gitTreeCompare.importantForeground`.
+
+The Review Guide lists the steps. Selecting a step opens the walkthrough there,
+and its children open each file's diff. The page is rendered by
+`src/enrichmentWalkthrough.ts`:
+
+- The worker's `diffs` operation supplies diff rows only for fresh files. It
+  reads both sides through the same hash-checked path as validation, uses
+  `git diff` with external diff and textconv disabled, and adds unchanged
+  context for annotated lines outside the hunks.
+- Pages request at most 400 file diffs and render at most 20,000 rows. Stale,
+  binary and oversized files show an **Open diff** action instead.
+- Maps use a small layered layout in extension-owned SVG.
+- Scrolling marks the current step in the contents rail and on the map.
+- Review-checkbox progress is posted to the page without re-rendering it.
+
+The bundled skill contains the writing guidance and a complete example under
+`skills/enrich-pr/references/example.json`. The CLI tests validate that example
+against real disposable Git content. Global skill installation copies references
+along with the launcher; rerun the installer to update installed skills.
 
 
 ## Automatic comparisons and review reset
