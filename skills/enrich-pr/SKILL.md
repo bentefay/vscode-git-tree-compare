@@ -98,7 +98,7 @@ A map is worth including when the relationships matter more than any single file
 - **`dependencies`**: which components call or import which, the main seams, and the entry points versus leaves.
 - **`journey`**: what the user does, the surface they use, how the action flows through the implementation, and the feedback they see.
 
-Use 3–7 nodes typically, and at most 12. Each edge needs a `label` that reads from source to target, such as "calls", "persists" or "renders". Give a node a `step` when a step explains it, so that the map doubles as the tour: the current step highlights as the reader scrolls. Add `path` for its main file and a one-sentence `detail`. Prefer one clear left-to-right path to a dense web.
+Use 3–7 nodes typically, and at most 12. Each edge needs a `label` that reads from source to target, such as "calls", "persists" or "renders". Keep labels to a few words: they wrap at about 20 characters, and the reasoning belongs in the node's `detail` or the step. Give a node a `step` when a step explains it, so that the map doubles as the tour: the current step highlights as the reader scrolls. Add `path` for its main file and a one-sentence `detail`. Prefer one clear left-to-right path to a dense web.
 
 ## 6. Annotate lines, and report findings
 

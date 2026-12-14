@@ -71,7 +71,12 @@ describe('Git Tree Compare in the extension host', () => {
             const node = (await provider.getChildren(base)).find(n => n.dstAbsPath === file);
             const checkbox = provider.getTreeItem(node).checkboxState;
             assert.match(provider.getTreeItem(node).description, /important.*behaviour/);
-            const [step] = enrichment.getChildren(); assert.equal(step.title, 'Start with the example');
+            const [open, step] = enrichment.getChildren(); assert.equal(step.title, 'Start with the example');
+            const openItem = enrichment.getTreeItem(open);
+            assert.equal(openItem.label, 'Open Review Walkthrough', 'The walkthrough is discoverable as the first guide row');
+            assert.equal(openItem.command.command, 'gitTreeCompare.enrichment.openBrief');
+            assert.match(openItem.description, /^1 step$/);
+            assert.deepEqual(enrichment.getChildren(open), []);
             assert.equal(enrichment.getTreeItem(step).label, '1. Start with the example');
             assert.equal(enrichment.controller.commentingRangeProvider, undefined);
             await enrichment.openFile(root, 'example.txt', 0);
@@ -88,7 +93,7 @@ describe('Git Tree Compare in the extension host', () => {
             await eventually(() => /stale/.test(enrichment.label(root, 'example.txt')?.description ?? ''));
             assert.match(enrichment.label(root, 'example.txt').description, /stale/);
             assert.equal(enrichment.threads.length, 0);
-            assert.equal(enrichment.getChildren()[0].stale, true);
+            assert.equal(enrichment.getChildren()[1].stale, true);
             await fs.writeFile(file, original);
             await enrichment.refresh();
             await eventually(() => enrichment.getState(root)?.data?.snapshotId === snapshot.id && enrichment.getState(root)?.current === true);
@@ -149,7 +154,8 @@ describe('Git Tree Compare in the extension host', () => {
                 'Enrichment must preserve the normal file/status icons');
             assert.equal(provider.getTreeItem(important).resourceUri?.toString(), originalUri, 'Attention must not overwrite filename decorations');
             assert.match(provider.getTreeItem(plumbing).description, /low attention.*1 finding/);
-            const [step] = enrichment.getChildren(), files = enrichment.getChildren(step);
+            const [open, step] = enrichment.getChildren(), files = enrichment.getChildren(step);
+            assert.match(enrichment.getTreeItem(open).description, /^\d+ steps? · 1 finding$/);
             assert.deepEqual(files.map(f => f.file), ['example.txt', 'committed.txt']);
             assert.equal(enrichment.getTreeItem(step).label, '1. Follow the change');
             assert.match(enrichment.getTreeItem(step).tooltip, /Read the contract, then the support/);
@@ -199,6 +205,55 @@ describe('Git Tree Compare in the extension host', () => {
         } finally {
             await vscode.commands.executeCommand('workbench.action.closeAllEditors');
             await fs.rm(path.join(root, '.git/git-tree-compare/enrichment'), { recursive: true, force: true });
+            await enrichment.refresh();
+        }
+    });
+
+    it('keeps the walkthrough readable while commits move HEAD and while a reload fails', async () => {
+        const core = require('../../shared/enrichment.cjs');
+        await vscode.commands.executeCommand('gitTreeCompare.refreshAll');
+        await enrichment.refresh();
+        const comparison = provider.getEnrichmentComparisons().find(c => c.root === root);
+        const snapshot = await core.context(root, comparison.selection);
+        const data = { version: 3, snapshotId: snapshot.id, producer: 'Stability fixture', title: 'Stable', summary: 'Stays visible.', context: [], maps: [],
+            steps: [{ title: 'Everything', body: 'All files.', files: snapshot.files.map(f => f.path) }], files: [], focus: [], evidence: [], questions: [] };
+        const output = path.join(process.env.GTC_TEST_RESULTS, 'stability.json');
+        await fs.writeFile(output, JSON.stringify(data));
+        const head = git('rev-parse', 'HEAD');
+        let samples = 0, lost = 0, sampler;
+        const call = enrichment.worker.call.bind(enrichment.worker);
+        try {
+            await enrichment.importFile(root, output);
+            await eventually(() => enrichment.getState(root)?.data?.snapshotId === snapshot.id);
+            await enrichment.openBrief();
+            const publication = enrichment.getState(root).publicationId;
+            await eventually(() => enrichment.page?.publication === publication);
+            const page = enrichment.page;
+            sampler = setInterval(() => { samples++; if (!enrichment.getState(root)?.data) { lost++; } }, 5);
+            // A commit moves HEAD; the same walkthrough still applies and must stay on screen.
+            git('commit', '--allow-empty', '-qm', 'Move HEAD under the reader');
+            await vscode.commands.executeCommand('gitTreeCompare.refreshAll');
+            await eventually(() => enrichment.entries.get(root)?.comparison.head === git('rev-parse', 'HEAD'));
+            await enrichment.refresh();
+            assert.equal(enrichment.getState(root).publicationId, publication);
+            // A reload can fail while Git is busy; the last good walkthrough stays.
+            let failed = 0;
+            enrichment.worker.call = (method, ...args) => method === 'load' && failed++ === 0 ? Promise.reject(new Error('simulated index.lock')) : call(method, ...args);
+            await enrichment.refresh();
+            assert.equal(failed >= 1, true);
+            assert.ok(enrichment.getState(root)?.data, 'A failed reload keeps the last good walkthrough');
+            await eventually(() => failed >= 2, 'The failed reload is retried');
+            clearInterval(sampler);
+            assert.ok(samples > 10, `sampled ${samples} times`);
+            assert.equal(lost, 0, 'The walkthrough never disappeared');
+            assert.equal(enrichment.page, page, 'The open page updates in place rather than re-rendering');
+        } finally {
+            clearInterval(sampler);
+            enrichment.worker.call = call;
+            git('reset', '--soft', head);
+            await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+            await fs.rm(path.join(root, '.git/git-tree-compare/enrichment'), { recursive: true, force: true });
+            await vscode.commands.executeCommand('gitTreeCompare.refreshAll');
             await enrichment.refresh();
         }
     });

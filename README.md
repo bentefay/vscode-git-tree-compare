@@ -239,11 +239,14 @@ drives three views:
   - open questions, evidence and a filterable file index.
 
   Every prose link, line number and **Open diff** button opens the editor diff
-  at that place. With review checkboxes enabled, each step shows how many of its
+  at that place. Large diffs start with the hunks the walkthrough points at;
+  **Show the full diff** loads the rest. **Expand** opens a map full size with
+  zoom and pan. With review checkboxes enabled, each step shows how many of its
   files you have reviewed. Press `j` and `k` to move between steps. Open the page
   from the Review Guide menu or the Command Palette.
-- **Review Guide:** a pane that starts collapsed and lists the same steps.
-  Selecting a step opens the walkthrough there; expand it to open its files.
+- **Review Guide:** a pane that starts collapsed. Its first row, **Open Review
+  Walkthrough**, opens the page, and the steps below open it at that step; expand
+  a step to open its files.
 - **File labels and explanations:** attention and type labels in the tree, plus
   collapsed, read-only comments on exact code ranges. The comments render
   formatting, show a finding's severity, and link to related diffs and steps.

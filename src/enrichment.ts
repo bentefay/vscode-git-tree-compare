@@ -13,9 +13,11 @@ import { fileLabel, guideTitle, severityName, EnrichmentLabel } from './enrichme
 
 const prefix = 'gitTreeCompare.enrichment.';
 type Comparison = ReturnType<GitTreeCompareProvider['getEnrichmentComparisons']>[number];
-interface Entry { comparison: Comparison; signature: string; revision: number; state?: EnrichmentState; files: Map<string, FileInfo>; fresh: Set<string>; watcher?: FSWatcher }
-/** A guide step, or one of its files when `file` is set. */
-interface Step { root: string; index: number; file?: string; title: string; description: string; tooltip: string; stale: boolean; publication?: string }
+interface Entry { comparison: Comparison; signature: string; revision: number; state?: EnrichmentState; files: Map<string, FileInfo>; fresh: Set<string>; watcher?: FSWatcher; failures: number }
+/** Reload failures tolerated, with backoff, before a loaded walkthrough is withdrawn. */
+const MAX_LOAD_FAILURES = 3;
+/** A guide step, one of its files when `file` is set, or the row that opens the walkthrough. */
+interface Step { root: string; index: number; open?: true; file?: string; title: string; description: string; tooltip: string; stale: boolean; publication?: string }
 const MAX_PAGE_DIFFS = 400;
 /** Plain text for native tooltips: Markdown punctuation is dropped, not interpreted. */
 function plain(source: string): string {
@@ -79,6 +81,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
     private pageRender = 0;
     private progressTimer?: NodeJS.Timeout;
     private readonly diffCache = new Map<string, Promise<FileDiff[]>>();
+    private readonly retryTimers = new Set<NodeJS.Timeout>();
     private activeRoot?: string;
     private readonly noteThreads = new Map<string, CommentThread>();
     private requestedNote?: { root: string; file: string; note: Annotation };
@@ -116,7 +119,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         }));
         register('openBrief', () => this.openBrief());
         register('refresh', () => this.refresh());
-        register('openStep', (step: Step) => step.file === undefined
+        register('openStep', (step: Step) => step.open ? this.openBrief() : step.file === undefined
             ? this.openStep(step.root, step.index, step.publication)
             : this.openFile(step.root, step.file, this.entries.get(step.root)?.files.get(step.file)?.annotations.length ? 0 : undefined));
         // Only reachable from links inside this controller's own explanations.
@@ -166,7 +169,12 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
             if (existing?.signature === signature) { continue; }
             changed = true;
             existing?.watcher?.close();
-            const entry: Entry = { comparison, signature, revision: (existing?.revision ?? 0) + 1, files: new Map(), fresh: new Set() };
+            // A commit moves HEAD without changing which walkthrough applies: keep showing it
+            // while it reloads. A different branch or compared base starts empty.
+            const keep = existing?.state && existing.comparison.branch === comparison.branch
+                && existing.comparison.selection.left === comparison.selection.left && existing.comparison.selection.right === comparison.selection.right;
+            const entry: Entry = { comparison, signature, revision: (existing?.revision ?? 0) + 1, failures: 0,
+                ...(keep ? { state: existing.state, files: existing.files, fresh: existing.fresh } : { files: new Map(), fresh: new Set() }) };
             this.entries.set(comparison.root, entry);
             this.schedule(comparison.root);
         }
@@ -205,6 +213,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
                         state.fresh = state.fresh.filter(file => !dirty.has(file));
                         state.current = false;
                     }
+                    entry.failures = 0;
                     const token = (value?: EnrichmentState) => JSON.stringify([value?.publicationId, value?.current, value?.fresh]);
                     if (token(entry.state) === token(state)) { continue; }
                     changed = true;
@@ -212,8 +221,16 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
                     entry.files = new Map(state.data?.files.map(file => [file.path, file]));
                     entry.fresh = new Set(state.fresh);
                 } catch (error) {
-                    if (this.entries.get(root) === entry) { changed ||= Boolean(entry.state); entry.state = undefined; entry.files.clear(); entry.fresh.clear(); }
                     this.report(error);
+                    if (this.entries.get(root) !== entry) { continue; }
+                    // Git can be briefly busy, for example holding index.lock during a commit.
+                    // Keep the last good walkthrough and retry before withdrawing it.
+                    if (entry.state && ++entry.failures < MAX_LOAD_FAILURES) {
+                        const timer = setTimeout(() => { this.retryTimers.delete(timer); this.schedule(root); }, 500 * 2 ** entry.failures);
+                        this.retryTimers.add(timer);
+                    } else {
+                        changed ||= Boolean(entry.state); entry.state = undefined; entry.files.clear(); entry.fresh.clear();
+                    }
                 }
             }
             if (!this.disposed && changed) { this.updateUI(); }
@@ -268,17 +285,30 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         if (!root || !entry || !state || !data) { return []; }
         const publication = state.publicationId;
         if (parent) {
-            if (parent.file !== undefined || parent.publication !== publication) { return []; }
+            if (parent.open || parent.file !== undefined || parent.publication !== publication) { return []; }
             return (data.steps[parent.index]?.files ?? []).map(file => {
                 const info = entry.files.get(file), slash = file.lastIndexOf('/');
                 return { root, index: parent.index, file, title: file.slice(slash + 1), description: file.slice(0, Math.max(slash, 0)),
                     tooltip: `${file}${info ? `\n${info.reason}` : ''}`, stale: !state.current || !entry.fresh.has(file), publication };
             });
         }
-        return data.steps.map((step, index) => ({ root, index, title: guideTitle(step.title), description: `${step.files.length} ${step.files.length === 1 ? 'file' : 'files'}`,
-            tooltip: plain(step.body), stale: !state.current, publication }));
+        const findings = data.files.reduce((n, file) => n + file.annotations.filter(note => note.severity).length, 0);
+        const open: Step = { root, index: -1, open: true, title: 'Open Review Walkthrough', publication, stale: !state.current,
+            description: [`${data.steps.length} ${data.steps.length === 1 ? 'step' : 'steps'}`, ...(findings ? [`${findings} ${findings === 1 ? 'finding' : 'findings'}`] : [])].join(' · '),
+            tooltip: 'Read the whole walkthrough as one page: purpose, focus, maps and every step with its diff.' };
+        return [open, ...data.steps.map((step, index) => ({ root, index, title: guideTitle(step.title), description: `${step.files.length} ${step.files.length === 1 ? 'file' : 'files'}`,
+            tooltip: plain(step.body), stale: !state.current, publication }))];
     }
     getTreeItem(step: Step): TreeItem {
+        if (step.open) {
+            const item = new TreeItem(step.title, TreeItemCollapsibleState.None);
+            item.id = `${step.root}:guide:open`;
+            item.description = [step.description, step.stale ? 'out of date' : ''].filter(Boolean).join(' · ');
+            item.tooltip = step.tooltip;
+            item.iconPath = new ThemeIcon('open-preview');
+            item.command = { command: prefix + 'openBrief', title: step.title };
+            return item;
+        }
         const isFile = step.file !== undefined;
         const item = new TreeItem(isFile ? step.title : `${step.index + 1}. ${step.title}`,
             isFile ? TreeItemCollapsibleState.None : TreeItemCollapsibleState.Collapsed);
@@ -403,7 +433,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
     async openBrief(step?: number, root = this.requireRoot()): Promise<void> {
         this.panelRoot = root;
         if (!this.panel) {
-            this.panel = window.createWebviewPanel('gitTreeCompareBrief', 'Review Walkthrough', ViewColumn.Active, { enableScripts: true, localResourceRoots: [], retainContextWhenHidden: true });
+            this.panel = window.createWebviewPanel('gitTreeCompareBrief', 'Review Walkthrough', ViewColumn.Active, { enableScripts: true, enableFindWidget: true, localResourceRoots: [], retainContextWhenHidden: true });
             this.panel.onDidDispose(() => { this.panel = undefined; this.panelRoot = undefined; this.page = undefined; }, null, this.subscriptions);
             this.panel.webview.onDidReceiveMessage(message => this.handlePageMessage(message), null, this.subscriptions);
         }
@@ -423,6 +453,10 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
             } else if (message.action === 'note' && valid(message.file, page.files.length)) {
                 const file = page.files[message.file], info = this.entries.get(root)?.files.get(file);
                 if (info && valid(message.annotation, info.annotations.length)) { await this.openFile(root, file, message.annotation); }
+            } else if (message.action === 'expand' && valid(message.file, page.files.length)) {
+                // Rendered by the extension from verified diff rows; the page only inserts it.
+                const html = page.expand(message.file, message.full === true);
+                if (html !== undefined) { void this.panel?.webview.postMessage({ type: 'fileBody', file: message.file, html }); }
             } else if (message.action === 'line' && valid(message.file, page.files.length) && ['before', 'after'].includes(message.side) && Number.isSafeInteger(message.line) && message.line >= 1) {
                 await this.openFile(root, page.files[message.file], undefined, { side: message.side, startLine: message.line, endLine: message.line });
             }
@@ -450,9 +484,15 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
         if (!panel || !root) { return; }
         const render = ++this.pageRender;
         const state = this.entries.get(root)?.state;
-        const key = JSON.stringify([root, state?.publicationId, state?.current, state?.fresh]);
+        // The same publication only changes freshness: update it in place so the reader keeps
+        // their position, open files and expanded diffs. A new publication re-renders.
+        const key = JSON.stringify([root, state?.publicationId ?? null]);
         if (this.page?.key === key) {
             if (step !== undefined) { void panel.webview.postMessage({ type: 'reveal', step }); }
+            if (state?.data) {
+                const fresh = new Set(state.fresh);
+                void panel.webview.postMessage({ type: 'freshness', current: state.current, stale: this.page.files.flatMap((file, i) => fresh.has(file) ? [] : [i]) });
+            }
             return;
         }
         let diffs: FileDiff[] = [];
@@ -484,6 +524,7 @@ export class EnrichmentController implements TreeDataProvider<Step>, Disposable 
     dispose(): void {
         this.disposed = true;
         clearTimeout(this.timer); clearTimeout(this.reconcileTimer); clearTimeout(this.progressTimer);
+        for (const timer of this.retryTimers) { clearTimeout(timer); }
         for (const entry of this.entries.values()) { entry.watcher?.close(); }
         for (const thread of this.threads) { thread.dispose(); }
         this.panel?.dispose();

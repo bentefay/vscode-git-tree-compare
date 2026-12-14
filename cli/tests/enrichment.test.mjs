@@ -287,9 +287,64 @@ test('the walkthrough page renders Markdown as inert extension markup with index
     assert.match(page.html, /id="note-0-1"/, 'Findings are placed in the diff');
     assert.match(page.html, /class="badge sev-medium">Medium/);
     assert.match(page.html, /REVIEWED=\[\d\],INITIAL_STEP=2/);
-    assert.match(page.html, /<g class="edge" data-from="caller" data-to="word"><path d="[^"]+" marker-end="url\(#arrow-0\)"\/>/);
+    assert.match(page.html, /<g class="edge" data-edge="0" data-from="caller" data-to="word"><path d="[^"]+" marker-end="url\(#arrow-0\)"\/>/);
     assert.deepEqual(page.targets.slice(0, 3), [
         { path: 'file [x].txt', range: { side: 'after', startLine: 2, endLine: 2 } }, { path: 'caller.txt' },
         { path: 'file [x].txt', range: { side: 'before', startLine: 2, endLine: 2 } }]);
     assert.deepEqual(page.files.slice().sort(), ['caller.txt', 'file [x].txt']);
+});
+
+test('maps stay readable: deep chains go top to bottom, gaps fit their own labels and long edges avoid nodes', async () => {
+    const { createRequire } = await import('node:module');
+    const { layoutMap } = createRequire(import.meta.url)('../../out/enrichmentWalkthrough.js');
+    const overlaps = boxes => boxes.some((a, i) => boxes.some((b, j) => i < j && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h));
+    const chain = { kind: 'flow', title: 'Chain', nodes: ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, label: `Stage ${id}` })),
+        edges: ['ab', 'bc', 'cd', 'de', 'ef'].map(([from, to]) => ({ from, to, label: from === 'b' ? 'asks, except webhook main and HEAD' : 'then' })) };
+    const deep = layoutMap(chain);
+    assert.equal(deep.vertical, true, 'A deep chain fits the page column top to bottom');
+    assert.ok(deep.width <= 860, `width ${deep.width}`);
+    assert.ok(!overlaps(deep.nodes));
+    const short = layoutMap({ ...chain, nodes: chain.nodes.slice(0, 3), edges: [{ from: 'a', to: 'b', label: 'asks, except webhook main and HEAD' }, { from: 'b', to: 'c', label: 'then' }] }, 2000);
+    assert.equal(short.vertical, false);
+    const [a, b, c] = short.nodes, gapAB = b.x - (a.x + a.w), gapBC = c.x - (b.x + b.w);
+    assert.ok(gapAB > gapBC + 40, `a long label widens only its own gap (${gapAB} vs ${gapBC})`);
+    // An edge that skips a row runs in a lane outside the node it would otherwise cross.
+    const skip = layoutMap({ kind: 'flow', title: 'Skip', nodes: ['s', 'p', 'q', 'r', 't'].map(id => ({ id, label: `Node ${id}` })),
+        edges: [{ from: 's', to: 'p' }, { from: 'p', to: 'q' }, { from: 'q', to: 'r' }, { from: 'r', to: 't' }, { from: 's', to: 'r', label: 'skips ahead' }] }, 300);
+    assert.equal(skip.vertical, true);
+    const lane = Number(/L(-?[\d.]+),/.exec(skip.edges[4].d)[1]);
+    for (const node of [skip.nodes[1], skip.nodes[2]]) assert.ok(lane < node.x || lane > node.x + node.w, `lane ${lane} clears ${node.x}–${node.x + node.w}`);
+    assert.ok(skip.nodes.every(n => n.x >= 0 && n.y >= 0 && n.x + n.w <= skip.width && n.y + n.h <= skip.height), 'Everything is inside the view box');
+});
+
+test('large diffs start with their annotated hunks and load the rest on request', async t => {
+    const f = await fixture(t);
+    const original = Array.from({ length: 300 }, (_, n) => `line ${n + 1}`);
+    await writeFile(path.join(f.root, 'big.txt'), original.join('\n') + '\n');
+    f.git('add', '.'); f.git('commit', '-qm', 'Big file');
+    const base = f.git('rev-parse', 'HEAD');
+    const changed = original.map((line, n) => n % 20 === 9 ? `changed ${n + 1}` : line);
+    await writeFile(path.join(f.root, 'big.txt'), changed.join('\n') + '\n');
+    const selection = { left: base, right: null }, snapshot = await core.context(f.root, selection);
+    const data = { version: 3, snapshotId: snapshot.id, producer: 'Fixture agent', title: 'Big', summary: 'Changes many lines.', context: [], maps: [],
+        steps: [{ title: 'Read it', body: 'See [the late change](big.txt#R250).', files: snapshot.files.map(file => file.path) }],
+        files: [{ path: 'big.txt', priority: 'important', labels: ['behaviour'], reason: 'Many changes.', annotations: [
+            { side: 'after', startLine: 130, endLine: 130, title: 'Middle', body: 'Explained.' }] }],
+        focus: [], evidence: [], questions: [] };
+    const output = path.join(f.directory, 'big.json'); await writeFile(output, JSON.stringify(data));
+    await core.publish(f.root, output);
+    const state = await core.load(f.root, selection);
+    const diffs = await core.diffs(f.root, snapshot.id, [{ path: 'big.txt', ranges: data.files[0].annotations }]);
+    const { createRequire } = await import('node:module');
+    const { walkthroughHtml } = createRequire(import.meta.url)('../../out/enrichmentWalkthrough.js');
+    const page = walkthroughHtml({ state, diffs: new Map(diffs.map(d => [d.path, d])) });
+    const file = page.files.indexOf('big.txt');
+    assert.match(page.html, /changed 130/, 'The annotated hunk is shown');
+    assert.match(page.html, /changed 250/, 'Linked lines are shown');
+    assert.doesNotMatch(page.html, /changed 10</, 'Unreferenced hunks wait for the full diff');
+    assert.match(page.html, new RegExp(`Showing 4 changed lines of 30[^<]*<\\/span><button class="link-button" data-expand-file="${file}">`));
+    const full = page.expand(file, true);
+    assert.match(full, /changed 10</); assert.match(full, /changed 290</); assert.doesNotMatch(full, /data-expand-file/);
+    assert.match(full, /id="note-\d+-0"/, 'Notes are placed in the full diff too');
+    assert.equal(page.expand(99, true), undefined);
 });

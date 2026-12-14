@@ -275,9 +275,31 @@ and its children open each file's diff. The page is rendered by
   reads both sides through the same hash-checked path as validation, uses
   `git diff` with external diff and textconv disabled, and adds unchanged
   context for annotated lines outside the hunks.
-- Pages request at most 400 file diffs and render at most 20,000 rows. Stale,
-  binary and oversized files show an **Open diff** action instead.
-- Maps use a small layered layout in extension-owned SVG.
+- Diffs of up to 80 rows are shown whole. Larger diffs start with the hunks that
+  contain annotations or linked lines, and **Show the full diff** asks the
+  extension to render the rest. Collapsed files render their diff when first
+  opened. Each render is bounded to 20,000 rows, and pages request at most 400
+  file diffs. Stale, binary and oversized files show an **Open diff** action
+  instead.
+- Maps use a small layered layout in extension-owned SVG and render at natural
+  size, scrolling rather than shrinking:
+  - each column gap fits only its own edge labels, which wrap;
+  - deep chains switch to top to bottom;
+  - edges that skip a layer, and return edges, run in lanes outside the nodes
+    they pass;
+  - adjacent-column edges get separate ports, with labels beside their target.
+
+  **Expand** opens a full-window viewer with zoom, pan, fit, keyboard control and
+  a node detail panel. Hovering or selecting a node highlights its edges.
+- The webview's find widget is enabled.
+- A commit that moves HEAD keeps the loaded walkthrough while it reloads, as long
+  as the branch and compared base are unchanged; otherwise it is withdrawn.
+- A failed reload, for example while Git holds `index.lock`, keeps the last good
+  state and retries with backoff; it withdraws the walkthrough after three
+  consecutive failures.
+- For the same publication, the open page receives freshness updates in place.
+  Only a new publication re-renders it.
+- The Review Guide's first row, and an icon in its title bar, open the page.
 - Scrolling marks the current step in the contents rail and on the map.
 - Review-checkbox progress is posted to the page without re-rendering it.
 

@@ -412,7 +412,7 @@
                 "command": "gitTreeCompare.enrichment.openBrief",
                 "title": "Open Review Walkthrough",
                 "category": "Git Tree Compare",
-                "icon": "$(book)"
+                "icon": "$(open-preview)"
             },
             {
                 "command": "gitTreeCompare.enrichment.refresh",
@@ -693,6 +693,11 @@
                     "command": "gitTreeCompare.bases.refresh",
                     "when": "view == gitTreeCompareHistory",
                     "group": "navigation"
+                },
+                {
+                    "command": "gitTreeCompare.enrichment.openBrief",
+                    "when": "view == gitTreeCompareGuide",
+                    "group": "navigation@1"
                 },
                 {
                     "command": "gitTreeCompare.enrichment.openBrief",

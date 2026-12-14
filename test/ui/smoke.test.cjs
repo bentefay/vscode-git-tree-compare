@@ -508,6 +508,9 @@ describe('Packaged VSIX', function () {
             }
             return false;
         }, 15000, `Guide row ${label} must be visible`);
+        const openRow = await guideRow('Open Review Walkthrough');
+        assert.match(await openRow.getText(), /2 steps · 1 finding/);
+        assert.ok((await header.findElements(By.css('[aria-label="Open Review Walkthrough"]'))).length > 0, 'The guide title bar offers the walkthrough');
         const step = await guideRow('1. Review the example');
         assert.ok(!(await step.getText()).includes('1. 1.'), 'Existing numbered agent titles must have exactly one UI number');
         await (await step.findElement(By.css('.monaco-tl-twistie'))).click();
@@ -522,7 +525,7 @@ describe('Packaged VSIX', function () {
         }, 15000, 'Enrichment must retain the normal status icon and purple changed-since-review filename');
         await browser.driver.wait(async () => { for (const element of await browser.driver.findElements(By.css('.review-widget'))) { if (await element.isDisplayed() && (await element.getText()).includes('This line changes')) return true; } return false; }, 10000);
         await browser.takeScreenshot('enrichment-guide-and-explanation');
-        await new Workbench().executeCommand('Git Tree Compare: Open Review Walkthrough');
+        await (await guideRow('Open Review Walkthrough')).click();
         const enterPage = async () => {
             await browser.driver.switchTo().defaultContent();
             for (const frame of await browser.driver.findElements(By.css('iframe.webview'))) {
@@ -537,6 +540,12 @@ describe('Packaged VSIX', function () {
             return false;
         };
         const count = async selector => (await browser.driver.findElements(By.css(selector))).length;
+        // The webview is shorter than the page: bring an element into view before a real click.
+        const clickInView = async selector => {
+            const element = await browser.driver.findElement(By.css(selector));
+            await browser.driver.executeScript("arguments[0].scrollIntoView({block:'center',behavior:'instant'})", element);
+            await element.click();
+        };
         try {
             await browser.driver.wait(enterPage, 15000, 'The walkthrough must render its steps and file index');
             assert.match(await browser.driver.findElement(By.css('h1')).getText(), /Change the example output/);
@@ -559,6 +568,16 @@ describe('Packaged VSIX', function () {
             await browser.driver.switchTo().defaultContent();
             await browser.takeScreenshot('enrichment-review-walkthrough');
             await enterPage();
+            // The map opens full size in a viewer with a node detail panel.
+            await clickInView('[data-expand-map="0"]');
+            await browser.driver.wait(async () => await browser.driver.findElement(By.id('map-modal')).isDisplayed(), 5000);
+            await browser.driver.findElement(By.css('#map-canvas .map-node[data-node="output"]')).click();
+            assert.match(await browser.driver.findElement(By.id('map-modal-detail')).getText(), /Substantive output change[\s\S]*Go to step 1/);
+            await browser.driver.switchTo().defaultContent();
+            await browser.takeScreenshot('enrichment-map-viewer');
+            await enterPage();
+            await browser.driver.findElement(By.css('[data-close-map]')).click();
+            await browser.driver.wait(async () => !(await browser.driver.findElement(By.id('map-modal')).isDisplayed()), 5000);
             // Map nodes act as the tour: selecting one moves to its step and highlights it.
             const node = await browser.driver.findElement(By.css('.map-node[data-node="output"]'));
             await browser.driver.executeScript("arguments[0].scrollIntoView({block:'center',behavior:'instant'})", node);

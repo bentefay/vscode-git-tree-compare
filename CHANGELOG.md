@@ -1,5 +1,22 @@
 ## Unreleased
 
+- Keep walkthrough maps readable:
+  - size each gap by its own wrapped edge labels;
+  - lay deep chains out top to bottom;
+  - route long and return edges around nodes, and give edges separate ports;
+  - never shrink a map below full size.
+
+  Add a full-window map viewer with zoom, pan and node details.
+- Show the annotated and linked hunks of large diffs first and load the rest on
+  request, so long walkthroughs no longer drop later diffs. Enable find in the
+  walkthrough and add an Open Review Walkthrough row and title-bar icon to the
+  Review Guide.
+- Stop an open walkthrough disappearing while commits land:
+  - keep it while a moved HEAD reloads;
+  - keep the last good walkthrough through transient reload failures, retrying
+    with backoff;
+  - update freshness in place instead of re-rendering, so your position and
+    expanded diffs survive.
 - Upgrade dependencies, including TypeScript 7, webpack-cli 7, mocha 12,
   file-type 22, jschardet 4 and which 7, and clear all npm audit advisories.
   Build through `tsc` output instead of ts-loader; remove the unused vscode-nls.
